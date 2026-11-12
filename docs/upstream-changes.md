@@ -12,7 +12,7 @@ This document tracks all modifications and additions relative to upstream OpenWh
 | `src/helpers/devServerManager.js` | Bound `DEV_SERVER_URL` to `127.0.0.1` instead of `localhost`. | Node 24 resolves `localhost` to IPv6 `::1`, causing 30-second connection timeouts against Vite. |
 | `src/helpers/windowConfig.js` | Added explicit `icon.ico` configuration for Windows control panel window. | Ensures taskbar correctly displays the application icon on Windows 10/11. |
 | `src/helpers/windowManager.js` | Added temporary 500ms `setAlwaysOnTop(true)` pulse during window show on Windows. | Overcomes Windows OS foreground focus suppression when full-screen IDEs are active. |
-| `src/hooks/useAudioRecording.js` | Applied optional chaining (`window.electronAPI?.setScreenContextEnabled?.(...)`). | Prevents crashes during web browser development preview when Electron IPC is absent. |
+| `src/hooks/useAudioRecording.js` | Applied optional chaining (`window.electronAPI?.setOnboardingActive?.(...)`). | Prevents crashes during web browser development preview when Electron IPC is absent. |
 | `resources/nsis/installer.nsh` | Updated firewall rule name to `DhwaniFlow` and added uninstall cleanup for `io.github.abhinavtiwary15.dhwaniflow`. | Proper Windows firewall rule registration and clean uninstallation. |
 | `resources/linux/after-install.sh` | Added `dhwaniflow` package check for Electron chrome-sandbox permissions. | Linux deb/rpm installation permissions. |
 | `resources/linux/after-remove.sh` | Updated cache directory cleanup to `~/.cache/dhwaniflow`. | Clean uninstallation on Linux distributions. |
@@ -44,7 +44,7 @@ This document tracks all modifications and additions relative to upstream OpenWh
 | Local AI Infrastructure | Deleted local llama-server, Qdrant vector database, MiniLM embeddings, and GPU installers. | Heavy local LLM and vector database sidecars pruned. |
 | Auto-updater | Disabled electron-updater feeds, startup checks, and automatic download routines. | Prevents unverified background binary updates. |
 | Test Suites | Pruned test files for deleted features; added scripts/run-retained-tests.mjs for 279 retained test suites. | Test suite aligned with retained feature set and integrated into npm run test:ci. |
-| Outbound Network Hosts | Audited all outbound HTTP/WS hosts via scripts/list-network-hosts.mjs. | All outbound calls restricted to 127.0.0.1, api.vachana.ai, and optional OpenAI-compatible text cleanup endpoint. |
+| Outbound Network Hosts | Audited all outbound HTTP/WS hosts via scripts/list-network-hosts.mjs. | All outbound calls restricted to 127.0.0.1 and api.vachana.ai. |
 
 ## Network Audit Host Justifications
 
@@ -52,7 +52,6 @@ This document tracks all modifications and additions relative to upstream OpenWh
 |:---|:---|:---|
 | `127.0.0.1` | `src/helpers/devServerManager.js` | Local development server. Allowed. |
 | `api.vachana.ai` | `src/helpers/gnani/gnani-client.js` | Official Gnani Vachana v3 STT API endpoint. Allowed. |
-| `api.openai.com` | `src/config/constants.ts`, `src/helpers/providerConnectionTest.js` | Default endpoint for optional OpenAI-compatible text cleanup provider. Allowed. |
 | `github.com` | `src/helpers/menuManager.js`, `src/components/onboarding/OnboardingShell.tsx` | DhwaniFlow open-source repository documentation and license URLs. |
 | `lucide.dev` | `src/components/icons/primitives.tsx` | Upstream icon attribution documentation link in code comment. |
 | `ui.shadcn.com` | `src/components.json` | JSON schema reference in configuration file. |
