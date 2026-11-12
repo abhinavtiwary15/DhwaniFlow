@@ -107,7 +107,9 @@ function installIpcEnvironment() {
     rendererEvents,
     restore() {
       Module._load = previousLoad;
-      fs.rmSync(profile, { recursive: true, force: true });
+      try {
+        fs.rmSync(profile, { recursive: true, force: true });
+      } catch {}
     },
   };
 }

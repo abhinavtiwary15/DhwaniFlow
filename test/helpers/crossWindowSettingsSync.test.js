@@ -1,77 +1,70 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { installIpcEnvironment } = require("./harness/ipc-environment");
+const { SqliteAdapter } = require("./harness/sqlite-adapter");
 
-test("F05: Privacy and recording preferences broadcast and sync to recorder window", async (t) => {
-  // Simulate main process settings store & broadcasting
-  const persistedSettings = new Map();
-  const listeners = new Set();
+test("F05: broadcast of a settings change reaches the other window using real ipcHandlers and settings schema", async () => {
+  const fixture = installIpcEnvironment();
+  try {
+    const DatabaseManager = require("../../src/helpers/database");
+    const IPCHandlers = require("../../src/helpers/ipcHandlers");
+    const db = new DatabaseManager({ DatabaseClass: SqliteAdapter, userData: fixture.profile });
 
-  const fakeElectronAPI = {
-    setSetting: async (key, value) => {
-      persistedSettings.set(key, value);
-      for (const listener of listeners) {
-        listener({ key, value });
-      }
-      return true;
-    },
-    getSettings: async () => {
-      const out = {};
-      for (const [k, v] of persistedSettings.entries()) {
-        out[k] = v;
-      }
-      return out;
-    },
-    onSettingUpdated: (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-  };
-
-  // We test the contract expected of useSettingsStore and initializeSettings
-  // Before fix: changing a setting in panel store does not broadcast or reach recorder store
-  await t.test("panel setting change broadcasts and updates recorder store", async () => {
-    // Simulated recorder window store state
-    const recorderStore = {
-      autoPasteEnabled: true,
-      gnaniLanguage: "hi-IN",
-      dataRetentionEnabled: true,
-      selectedMicDeviceId: "default",
+    const receivedBroadcasts = [];
+    const otherWindow = {
+      isDestroyed: () => false,
+      webContents: {
+        send: (channel, data) => {
+          receivedBroadcasts.push({ channel, data });
+        },
+      },
     };
 
-    // Recorder window subscribes to onSettingUpdated
-    fakeElectronAPI.onSettingUpdated((data) => {
-      if (data && data.key && data.key in recorderStore) {
-        recorderStore[data.key] = data.value;
-      }
+    fixture.electron.BrowserWindow.getAllWindows = () => [fixture.owner, otherWindow];
+
+    const handlers = new IPCHandlers({
+      databaseManager: db,
+      windowManager: {
+        handleActivationModeChanged: async (mode) => ({ success: true, mode }),
+        getActivationMode: () => "hold",
+        hotkeyManager: { getCurrentHotkey: () => "Control+Space" },
+        updateHotkey: async () => ({ success: true }),
+        setFloatingIconAutoHide: () => {},
+        setPanelStartPosition: () => {},
+      },
+      environmentManager: {
+        getCommandModeEnabled: () => false,
+        getCommandKey: () => "Control+Alt+Space",
+        saveStartMinimized: async () => {},
+        savePanelStartPosition: async () => {},
+      },
     });
 
-    // Panel window updates autoPasteEnabled and dataRetentionEnabled
-    await fakeElectronAPI.setSetting("autoPasteEnabled", false);
-    await fakeElectronAPI.setSetting("dataRetentionEnabled", false);
-    await fakeElectronAPI.setSetting("gnaniLanguage", "en-IN");
-    await fakeElectronAPI.setSetting("selectedMicDeviceId", "mic-hw-1");
+    // 1. Valid setting change broadcasts to other window
+    const res = await handlers._setSetting("autoPasteEnabled", false);
+    assert.equal(res, true, "_setSetting must succeed for valid schema key");
 
-    // Recorder window must immediately reflect the updated privacy and recording settings
-    assert.equal(recorderStore.autoPasteEnabled, false, "Recorder window must have autoPasteEnabled=false");
-    assert.equal(recorderStore.dataRetentionEnabled, false, "Recorder window must have dataRetentionEnabled=false");
-    assert.equal(recorderStore.gnaniLanguage, "en-IN", "Recorder window must have gnaniLanguage=en-IN");
-    assert.equal(recorderStore.selectedMicDeviceId, "mic-hw-1", "Recorder window must have selectedMicDeviceId=mic-hw-1");
-  });
+    // Assert otherWindow received the broadcast
+    const broadcast = receivedBroadcasts.find(
+      (b) => b.channel === "setting-updated" && b.data?.key === "autoPasteEnabled"
+    );
+    assert.ok(broadcast, "Other window must receive 'setting-updated' broadcast");
+    assert.equal(broadcast.data.value, false, "Broadcast value must match updated setting");
 
-  await t.test("recorder window initial load rehydrates persisted settings", async () => {
-    // Initial empty recorder store
-    const freshRecorderStore = {
-      autoPasteEnabled: true,
-      dataRetentionEnabled: true,
-      gnaniLanguage: "hi-IN",
-    };
+    // 2. Persisted in database
+    assert.equal(db.getSetting("autoPasteEnabled"), false, "Database must persist updated value");
 
-    // Simulate rehydration from getSettings
-    const settings = await fakeElectronAPI.getSettings();
-    Object.assign(freshRecorderStore, settings);
+    // 3. Schema validation rejects invalid setting key
+    await assert.rejects(
+      async () => {
+        await handlers._setSetting("completelyFakeUnsupportedKeyXYZ", true);
+      },
+      /Unknown setting|Invalid setting|Unsupported setting/i,
+      "_setSetting must reject invalid settings key not present in schema"
+    );
 
-    assert.equal(freshRecorderStore.autoPasteEnabled, false);
-    assert.equal(freshRecorderStore.dataRetentionEnabled, false);
-    assert.equal(freshRecorderStore.gnaniLanguage, "en-IN");
-  });
+    db.cleanup();
+  } finally {
+    fixture.restore();
+  }
 });

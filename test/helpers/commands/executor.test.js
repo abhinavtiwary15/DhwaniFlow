@@ -118,3 +118,88 @@ test("executor: rate limiting enforces cooldown between executions", async () =>
     } catch {}
   }
 });
+
+test("executor (C02): invokeWindowsInputHelper resolves helper script through process.resourcesPath when app.isPackaged === true", async () => {
+  const Module = require("node:module");
+  const previousLoad = Module._load;
+  const originalResourcesPath = process.resourcesPath;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "df-c02-test-"));
+  try {
+    Module._load = function (request, parent, isMain) {
+      if (request === "electron") {
+        return { app: { isPackaged: true }, shell: {} };
+      }
+      return previousLoad.call(this, request, parent, isMain);
+    };
+
+    const executorPath = require.resolve("../../../src/helpers/commands/executor");
+    delete require.cache[executorPath];
+    const packagedExecutor = require("../../../src/helpers/commands/executor");
+
+    // 1. Script not in resourcesPath -> fails with "Input helper script not found"
+    process.resourcesPath = tmpDir;
+    const missingRes = await packagedExecutor.invokeWindowsInputHelper("press", "enter");
+    assert.deepEqual(missingRes, {
+      success: false,
+      error: "Input helper script not found",
+    });
+
+    // 2. Script placed in resourcesPath -> executes from resourcesPath
+    const realScript = path.resolve(__dirname, "../../../resources/windows-command-helper.ps1");
+    if (fs.existsSync(realScript)) {
+      fs.copyFileSync(realScript, path.join(tmpDir, "windows-command-helper.ps1"));
+      const foundRes = await packagedExecutor.invokeWindowsInputHelper("press", "enter");
+      assert.equal(foundRes.success, true);
+    }
+  } finally {
+    Module._load = previousLoad;
+    process.resourcesPath = originalResourcesPath;
+    const executorPath = require.resolve("../../../src/helpers/commands/executor");
+    delete require.cache[executorPath];
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+});
+
+test("executor (C07): open_app returns sanitized error on child spawn error", async () => {
+  const origEnv = process.env.NODE_ENV;
+  const origSink = process.env.DHWANIFLOW_TEST_EXECUTOR_SINK;
+  delete process.env.DHWANIFLOW_TEST_EXECUTOR_SINK;
+
+  try {
+    const {
+      executeAction: exec,
+      buildAppIndex: getIndex,
+      resetRateLimitForTesting: resetRL,
+    } = require("../../../src/helpers/commands/executor");
+
+    const index = getIndex();
+    const originalNotepad = index.get("notepad");
+    index.set("notepad", {
+      type: "exe",
+      target: "C:\\nonexistent_invalid_path_12345.exe",
+    });
+
+    resetRL();
+    const res = await exec({ commandId: "open_app", params: { appKey: "notepad" } });
+
+    assert.equal(res.success, false);
+    assert.equal(res.error, "Application could not start");
+    // Ensure no internal system/process path is leaked in the error
+    assert.ok(!res.error.includes("nonexistent_invalid_path_12345"));
+    assert.ok(!res.error.includes("ENOENT"));
+
+    if (originalNotepad) {
+      index.set("notepad", originalNotepad);
+    } else {
+      index.delete("notepad");
+    }
+  } finally {
+    process.env.NODE_ENV = origEnv;
+    if (origSink) {
+      process.env.DHWANIFLOW_TEST_EXECUTOR_SINK = origSink;
+    }
+  }
+});
