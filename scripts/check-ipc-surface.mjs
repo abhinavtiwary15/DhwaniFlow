@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, "..");
+const repoRoot = process.env.CHECK_IPC_ROOT || path.resolve(__dirname, "..");
 
 const preloadPath = path.join(repoRoot, "preload.js");
 const preloadContent = fs.readFileSync(preloadPath, "utf8");
@@ -139,13 +139,49 @@ for (const file of rendererFiles) {
   if (rel.includes("test") || rel.includes("spec")) continue;
   const content = fs.readFileSync(file, "utf8");
   const rendererAst = parse(content, { sourceType: "unambiguous", plugins: ["jsx", "typescript"] });
+  const localAliases = new Set();
   walk(rendererAst, (node) => {
+    // 1. Detect local aliases: const api = window.electronAPI / window?.electronAPI / electronAPI
+    if (node.type === "VariableDeclarator" && node.id?.type === "Identifier" && node.init) {
+      const init = node.init;
+      const isApi =
+        (init.type === "Identifier" && init.name === "electronAPI") ||
+        (["MemberExpression", "OptionalMemberExpression"].includes(init.type) &&
+          ["window", "globalThis"].includes(init.object?.name) &&
+          init.property?.name === "electronAPI");
+      if (isApi) {
+        localAliases.add(node.id.name);
+      }
+    }
+
+    // 2. Destructuring: const { foo, bar: baz } = window.electronAPI / window?.electronAPI / electronAPI
+    if (node.type === "VariableDeclarator" && node.id?.type === "ObjectPattern" && node.init) {
+      const init = node.init;
+      const isApi =
+        (init.type === "Identifier" && (init.name === "electronAPI" || localAliases.has(init.name))) ||
+        (["MemberExpression", "OptionalMemberExpression"].includes(init.type) &&
+          ["window", "globalThis"].includes(init.object?.name) &&
+          init.property?.name === "electronAPI");
+      if (isApi) {
+        for (const prop of node.id.properties) {
+          if (prop.type === "ObjectProperty") {
+            const methodName = prop.computed ? prop.key?.value : prop.key?.name;
+            if (typeof methodName === "string") {
+              if (!rendererCalls.has(methodName)) rendererCalls.set(methodName, new Set());
+              rendererCalls.get(methodName).add(`${rel}:${prop.loc?.start?.line || 1}`);
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Member / OptionalMember expressions: window.electronAPI.foo, window?.electronAPI?.foo, api.foo
     if (!["MemberExpression", "OptionalMemberExpression"].includes(node.type)) return;
     const object = node.object;
     const isApi =
-      (object?.type === "Identifier" && object.name === "electronAPI") ||
+      (object?.type === "Identifier" && (object.name === "electronAPI" || localAliases.has(object.name))) ||
       (["MemberExpression", "OptionalMemberExpression"].includes(object?.type) &&
-        object.object?.name === "window" &&
+        ["window", "globalThis"].includes(object.object?.name) &&
         object.property?.name === "electronAPI");
     if (!isApi) return;
     const methodName = node.computed ? node.property?.value : node.property?.name;
@@ -153,7 +189,7 @@ for (const file of rendererFiles) {
     if (!rendererCalls.has(methodName)) {
       rendererCalls.set(methodName, new Set());
     }
-    rendererCalls.get(methodName).add(rel);
+    rendererCalls.get(methodName).add(`${rel}:${node.loc?.start?.line || 1}`);
   });
 }
 

@@ -229,13 +229,24 @@ class CdpSession {
       } else {
         this.events.push(msg);
         if (msg.method === "Runtime.exceptionThrown") {
-          this.consoleErrors.push(msg.params?.exceptionDetails?.text || "Unknown exception");
+          const detail = msg.params?.exceptionDetails;
+          const text = detail?.exception?.description || detail?.text || "Unknown exception";
+          this.consoleErrors.push(text);
         }
         if (
           msg.method === "Console.messageAdded" &&
           msg.params?.message?.level === "error"
         ) {
           this.consoleErrors.push(msg.params.message.text);
+        }
+        if (
+          msg.method === "Runtime.consoleAPICalled" &&
+          msg.params?.type === "error"
+        ) {
+          const text = (msg.params.args || [])
+            .map((arg) => arg.value || arg.description || "")
+            .join(" ");
+          if (text) this.consoleErrors.push(text);
         }
       }
     });
@@ -1133,6 +1144,19 @@ async function main() {
     console.log("[E2E] F06: Settings persistence across full restart verified successfully!");
 
     // Check for unexpected console/main errors
+    const allConsoleAndMainLogs = [
+      ...mainLogs,
+      ...mainErrors,
+      ...(overlaySession?.consoleErrors || []),
+      ...(panelSession?.consoleErrors || []),
+    ];
+    const notAFunc = allConsoleAndMainLogs.find(
+      (entry) => typeof entry === "string" && /is not a function/i.test(entry)
+    );
+    if (notAFunc) {
+      throw new Error(`[E2E] FAILED: Renderer console or main log contains 'is not a function': ${notAFunc}`);
+    }
+
     if (overlaySession.consoleErrors.length > 0) {
       console.warn("[E2E] Overlay console errors:", overlaySession.consoleErrors);
     }
