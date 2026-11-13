@@ -26,8 +26,10 @@ function MainApp() {
     if (isControlPanel && !onboardingCompleted) {
       setShowOnboarding(true);
       window.electronAPI?.setOnboardingActive?.(true);
+      window.electronAPI?.setOnboardingWindowMode?.("compact");
     } else if (onboardingCompleted) {
       window.electronAPI?.setOnboardingActive?.(false);
+      window.electronAPI?.setOnboardingWindowMode?.("restore");
     }
     setIsLoading(false);
   }, [isControlPanel]);
@@ -39,6 +41,7 @@ function MainApp() {
     setShowOnboarding(false);
     localStorage.setItem("onboardingCompleted", "true");
     window.electronAPI?.setOnboardingActive?.(false);
+    window.electronAPI?.setOnboardingWindowMode?.("restore");
   };
 
   if (isLoading) {
