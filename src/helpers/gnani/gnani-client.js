@@ -13,9 +13,45 @@
  * - Absolute privacy: NEVER log API keys or transcripts
  */
 
+const crypto = require("crypto");
 const { computeDuration } = require("./wav-utils");
 const { splitWav, joinTranscripts } = require("./chunker");
 const { mapLanguageCode } = require("./language-map");
+
+function buildMultipartBody(fields, file) {
+  const boundary = `----DhwaniFlowBoundary${crypto.randomBytes(16).toString("hex")}`;
+  const parts = [];
+
+  if (file) {
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="${file.name}"; filename="${file.filename}"\r\n` +
+          `Content-Type: ${file.contentType}\r\n\r\n`,
+        "utf8"
+      ),
+      file.data,
+      Buffer.from("\r\n", "utf8")
+    );
+  }
+
+  for (const [name, value] of Object.entries(fields)) {
+    if (value === undefined || value === null) continue;
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${String(value)}\r\n`,
+        "utf8"
+      )
+    );
+  }
+
+  parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+
+  return {
+    body: Buffer.concat(parts),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
 
 // Custom Typed Errors
 class GnaniError extends Error {
@@ -419,32 +455,38 @@ async function sendChunkRequest({
    * Does NOT clear the abort timer — the caller is responsible.
    */
   async function executeSingleAttempt() {
-    const formData = new FormData();
-    const blob = new Blob([chunkBuffer], { type: "audio/wav" });
-    formData.append("audio_file", blob, "audio.wav");
-    formData.append("language_code", effectiveLang);
-    formData.append("model", "prisma-v3.0");
+    const fields = {
+      language_code: effectiveLang,
+      model: "prisma-v3.0",
+    };
 
     if (format) {
-      formData.append("format", format);
+      fields.format = format;
     }
 
     if (keyterms) {
       const termsStr = typeof keyterms === "string" ? keyterms : keyterms.join(", ");
       if (termsStr.trim()) {
-        formData.append("keyterms", termsStr);
+        fields.keyterms = termsStr;
       }
     }
+
+    const { body, contentType } = buildMultipartBody(fields, {
+      name: "audio_file",
+      filename: "audio.wav",
+      contentType: "audio/wav",
+      data: chunkBuffer,
+    });
 
     const fetchOpts = {
       method: "POST",
       headers: {
         "X-API-Key-ID": apiKey.trim(),
+        "Content-Type": contentType,
       },
-      body: formData,
+      body,
       signal: abortController.signal,
       redirect: "error",
-      keepalive: true,
     };
 
     try {
