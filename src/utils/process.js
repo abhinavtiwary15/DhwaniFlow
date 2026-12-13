@@ -23,7 +23,7 @@ function killProcess(proc, signal = "SIGTERM") {
     } else {
       proc.kill(signal);
     }
-  } catch (e) {
+  } catch {
     // Process may already be dead
   }
 }

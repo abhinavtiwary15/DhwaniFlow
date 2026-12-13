@@ -121,7 +121,7 @@ async function setup(t) {
   });
   const { useAudioRecording } = await vite.ssrLoadModule("/hooks/useAudioRecording.js");
   let recording;
-  function Harness({ version }) {
+  function Harness() {
     recording = useAudioRecording((value) => toasts.push(value), {
       onDictationError: (error) => errors.push(error),
       onShowTranscript() {},

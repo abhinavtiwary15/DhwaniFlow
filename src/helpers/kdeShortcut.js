@@ -197,7 +197,7 @@ class KDEShortcutManager {
           });
       });
 
-      iface.on("globalShortcutPressed", (componentUnique, shortcutUnique, timestamp) => {
+      iface.on("globalShortcutPressed", (componentUnique, shortcutUnique, _timestamp) => {
         // KGlobalAccel signal sends the actionUnique value as shortcutUnique.
         // Direct callback lookup by slotName should match. Fallback maps
         // actionFriendly names for compatibility.

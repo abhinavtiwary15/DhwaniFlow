@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import "./index.css";
 import { useToast } from "./components/ui/useToast";
@@ -294,7 +294,7 @@ export default function App() {
     liveTranscriptOpenRef: liveTranscript.openRef,
   });
   useEffect(() => {
-    if (isCommandMenuOpen || toastCount > 0 || false || liveTranscript.mounted) {
+    if (isCommandMenuOpen || toastCount > 0 || liveTranscript.mounted) {
       setWindowInteractivity(true);
     } else if (!isHovered) {
       setWindowInteractivity(false);
@@ -303,7 +303,6 @@ export default function App() {
     isCommandMenuOpen,
     isHovered,
     toastCount,
-    false,
     liveTranscript.mounted,
     setWindowInteractivity,
   ]);
@@ -356,7 +355,6 @@ export default function App() {
       !isVisuallyProcessing &&
       toastCount === 0 &&
       !dictationErrorPillHandoffActive &&
-      true &&
       !liveTranscript.mounted
     ) {
       // Delay briefly so processing can start after recording stops without a flash
@@ -374,7 +372,6 @@ export default function App() {
     floatingIconAutoHide,
     toastCount,
     dictationErrorPillHandoffActive,
-    false,
     liveTranscript.mounted,
   ]);
   const handleClose = () => {
@@ -402,7 +399,6 @@ export default function App() {
     return () => document.removeEventListener("keydown", handleKeyPress);
   }, [
     isCommandMenuOpen,
-    false,
     isRecording,
     isPreparing,
     isProcessing,

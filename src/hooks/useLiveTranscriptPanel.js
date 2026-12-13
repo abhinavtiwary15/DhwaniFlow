@@ -340,12 +340,6 @@ export function useLiveTranscriptPanel({
     setPhase("listening");
     setEntrancePhase("idle");
   }, [clearEntranceTimers, clearFinalHide, resetText]);
-  useEffect(() => {
-    const reveal = () => {
-      if (!suppressedRef.current) openPanel();
-    };
-    return () => {};
-  }, [clearFinalHide, close, openPanel, scheduleFinalHide, updateText]);
   useLayoutEffect(() => {
     reopenEligibleRef.current = shouldOfferLiveTranscriptReopen({
       manuallyCollapsed: true,
