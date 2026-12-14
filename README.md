@@ -1,52 +1,95 @@
 # DhwaniFlow
 
-DhwaniFlow is a Windows-first Electron app for recording Hindi-English speech, transcribing it through Gnani Prisma v3.0, and pasting the result into the focused application. DhwaniFlow is built on OpenWhispr (MIT) by its contributors. See LICENSE.
+DhwaniFlow is a Windows-first Electron desktop application for recording Hindi-English (Hinglish) speech, transcribing it through Gnani Prisma v3.0, and pasting the result into the currently focused application. Built on [OpenWhispr](https://github.com/OpenWhispr/openwhispr) (MIT). See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Current release status
 
-Release verification is in progress. A successful renderer build does not establish that a Windows installer, global shortcuts, or native paste work on a clean machine. Do not distribute an installer until the Windows checks in [the manual test guide](docs/manual-test.md) have passed.
+Release verification is in progress. A successful renderer build does not establish that a Windows installer, global shortcuts, or native paste work on a clean machine. Do not distribute an installer until all Windows checks in [the manual test guide](docs/manual-test.md) have passed.
 
 ## Getting started
 
-Use Windows 10/11 x64. On first launch, grant browser microphone access, save a Gnani key, and select a shortcut. The default dictation shortcut is Control+Space, with push-to-talk enabled. Hold the shortcut, speak, and release to transcribe; tap mode is available in Settings. Check the shortcut displayed by the app because registration can fail or require a different activation mode.
+- **Platform:** Windows 10/11 x64.
+- **First launch:** Grant microphone permission, save a Gnani API key, and confirm your dictation shortcut.
+- **Default shortcut:** `Control+Space` with push-to-talk enabled (hold to speak, release to transcribe). Tap-to-toggle mode is available in **Settings → Hotkeys**. Always verify the active shortcut shown in Settings, as OS or app conflicts can reject a binding.
+- **API key & test button:** Saving a key requires OS-backed secure storage (Windows Credential Manager / Electron `safeStorage`); saving fails if secure storage is unavailable. The **Test** button validates key format locally and does not contact Gnani—authentication is verified on actual transcription.
 
-Saving a key requires OS-backed secure storage. The Test button checks its format locally; it does not authenticate it with Gnani. Authentication is established only by a successful transcription. The key stays in the main process and encrypted credential storage; saving fails if secure storage is unavailable.
+> **Note:** DhwaniFlow is a native desktop application, not a standalone web app. Do not open the Vite dev URL (`http://127.0.0.1:5183`) in a regular browser—the UI requires `window.electronAPI` injected by Electron's `preload.js`.
 
-## Recording and privacy
+## Recording, transcription, and privacy
 
-The renderer captures audio with MediaRecorder and decodes and encodes it as 16 kHz, mono, 16-bit PCM WAV. The main process validates the container and sends it to https://api.vachana.ai/stt/v3. Requests are serialized with bounded pending work. A 429 receives one retry, using Retry-After when valid (capped at ten seconds), otherwise a jittered delay. Redirects are rejected. The request timeout includes reading the response body.
+- **Audio pipeline:** The renderer captures audio via `MediaRecorder` and encodes it to **16 kHz, mono, 16-bit PCM WAV**. The main process validates the WAV container and sends requests to `https://api.vachana.ai/stt/v3`.
+- **Reliability & limits:**
+  - Requests are serialized through a single-flight FIFO queue with bounded pending work.
+  - HTTP `429` responses receive one retry using `Retry-After` when valid (capped at 10 seconds), or a jittered delay otherwise.
+  - HTTP redirects are rejected. Request timeouts include reading the response body.
+  - Recordings longer than **28 seconds** are split into chunks (preferring silence near the boundary; hard cuts include overlap). Total recording duration is capped at approximately **2 minutes**.
+  - Cancelling an active recording or upload suppresses any late transcript delivery. There is no live streaming transcript.
+- **Privacy & local data:**
+  - Audio is held in memory only for capture and transcription and is not intentionally written to disk; references are released after processing or cancellation (JavaScript GC and OS crash dumps prevent a guarantee of immediate secure erasure).
+  - Dictionary entries, snippets, settings, and optional transcription history are stored locally in SQLite. Disabling history prevents new transcripts from being saved; retention expiry runs at startup, periodically, and after saves.
+  - **Delete All App Data** requires confirmation and clears local database tables, browser storage, settings, and saved credentials.
 
-Long recordings are split into chunks no longer than 28 seconds, preferring silence around the boundary. Hard cuts have overlap. Recording is capped at approximately two minutes and bounded in memory. Cancellation suppresses late results. There is no live streaming transcript.
+## Features and scope
 
-Audio is held in memory for capture and transcription; the app does not intentionally write recordings to disk. References are released after processing or cancellation. JavaScript garbage collection and operating-system crash dumps prevent a guarantee of immediate secure erasure. Dictionary, snippets, and optional transcription history are stored locally in SQLite. Disabling history prevents new retained transcripts. Retention expiry runs at startup, periodically, and after saves. Delete All App Data requires confirmation and resets local data and credentials.
-
-## Features and limits
-
-- Dictionary entries are sent as keyterms along with a bounded developer vocabulary. Keyterms are hints, not an accuracy guarantee.
-- Snippets replace configured triggers in returned dictation text.
-- Microphone choice, activation mode, clipboard behavior, local history retention, floating icon, and latency display are configurable.
-- Voice commands are an opt-in Windows preview. A fixed grammar selects bounded actions, with a confirmation delay and Escape cancellation. Negated commands are rejected. Native focus and permission constraints can still prevent an action.
-- Paste uses the Windows helper when available, with platform fallbacks. Elevated target windows may reject input. Clipboard restoration is awaited and failures are reported.
-- Notes, uploads, accounts, billing, meetings, AI agents, and alternative speech providers are outside this product.
+- **Custom dictionary:** Saved terms are sent as keyterms alongside a bounded developer vocabulary. Keyterms are recognition hints, not an accuracy guarantee.
+- **Snippets:** Expand configured trigger phrases in returned dictation text.
+- **Configurable preferences:** Microphone selection, push-to-talk vs. toggle mode, clipboard behavior, local history retention, floating pill auto-hide, and post-capture latency badge.
+- **Native paste:** Uses `windows-fast-paste.exe` when available with platform fallbacks. Elevated (Administrator) target windows may block synthetic paste. Clipboard restoration is awaited and failures are reported.
+- **Voice commands (opt-in Windows preview):** Disabled by default. When enabled, a deterministic fixed grammar selects bounded window/media/edit actions with a confirmation delay and `Escape` cancellation; negated commands are rejected. Native focus and OS permissions still apply.
+- **Out of scope:** Notes, file uploads, accounts, billing, meetings, AI agents, and alternative speech providers are not part of DhwaniFlow.
 
 ## Latency and benchmark evidence
 
-The historical single-speaker benchmark measured roughly 4–5.5 seconds median per clip for the Gnani call alone. This excludes recording time and does not establish interactive end-to-end latency. The latency badge measures processing elapsed time after capture; local fake-server measurements say nothing about production speech latency.
+Historical single-speaker benchmarks measured roughly **4–5.5 seconds** median per clip for the Gnani API call alone (excluding capture time) and do not establish interactive end-to-end latency. The in-app latency badge measures processing elapsed time after capture stops; local fake-server E2E runs do not reflect production network or API latency.
 
-See [benchmark methodology](docs/benchmark-methodology.md) and the historical reports under benchmark/results. Raw results are retained with SHA-256 manifests. Historical provider configuration, original recording provenance, and unpublished audio cannot be reconstructed completely from those files. Small single-speaker results with wide confidence intervals do not establish superiority to Windows voice typing or general Hinglish accuracy.
+See [benchmark methodology](docs/benchmark-methodology.md) and the reports under `benchmark/results`. Raw results include SHA-256 manifests, though historical provider configuration, original recording provenance, and unpublished audio cannot be reconstructed completely from those files.
 
-## Development and Windows packaging
+## Development setup
 
-Use Node 24 and the dependencies pinned in package-lock.json. Run npm run dev:renderer and NODE_ENV=development node scripts/run-electron.js --dev in separate terminals (PowerShell: set the NODE_ENV environment variable first).
+**Prerequisites:** Node.js `>=24` and `npm ci` (using the versions pinned in `package-lock.json`).
 
-For isolated speech tests only, GNANI_API_URL accepts a loopback endpoint in development. Packaged builds ignore the override and pin the HTTPS production origin. Never use a real key with a test server.
+### Running in development
 
-npm run dist:win first prepares both Windows native helpers. Build in a Visual Studio Developer terminal or with an x64 MinGW/LLVM C compiler. Alternatively supply DHWANIFLOW_NATIVE_ARTIFACT_DIR containing helpers and a windows-helpers.json manifest whose source and binary hashes match. The preparation step fails without valid artifacts; it does not download binaries. Artifact provenance must be established by the release builder in addition to hash validation.
+**Option 1 — Single command:**
 
-Public Windows releases use npm run dist:win:release, which requires code signing. The tag build expects WINDOWS_SIGNING_CERTIFICATE and WINDOWS_SIGNING_PASSWORD in the repository's protected secret configuration, verifies trusted executable signatures, and runs the packaged startup gate before uploading an installer. Keep certificate material outside the repository. The unsigned development command remains available for local diagnostics.
+```powershell
+npm run dev
+```
 
-Run npm run typecheck, npm run build:renderer, npm run lint, npm run benchmark:test, node scripts/run-retained-tests.mjs, npm run ipc:check, and node scripts/release-check.mjs. After building on Windows, npm run test:release:win must pass against the actual packaged application; CI requires it before uploading an installer. This startup gate uses a fresh profile, a rejecting network proxy and no API credential. Test the resulting installer and physical hotkey/paste behavior in a fresh Windows profile before release. An unsigned local build is not a signed public release.
+**Option 2 — Two terminals:**
+
+```powershell
+# Terminal 1: start the Vite renderer
+npm run dev:renderer
+
+# Terminal 2: start Electron once Vite is listening on 127.0.0.1:5183
+$env:NODE_ENV = "development"; node scripts/run-electron.js --dev
+```
+
+For isolated speech tests only, `GNANI_API_URL` accepts a loopback endpoint when running unpackaged in `development` or `test`. Packaged builds ignore this override and pin `https://api.vachana.ai/stt/v3`. Never use a real API key against a test server.
+
+## Verification and packaging
+
+### Automated checks
+
+| Command | Purpose |
+|---|---|
+| `npm run test:ci` | Runs `typecheck`, `lint`, `benchmark:test`, 158 retained unit/integration suites, IPC surface check, build-config check, and release hygiene check. |
+| `npm run test:e2e-dictation` | Launches the real Electron app against a local fake Gnani server via CDP and verifies onboarding, hotkeys, dictation cycles, command mode, error cases, and restart persistence. |
+| `npm run build:renderer` | Builds the Vite production renderer bundle into `src/dist`. |
+
+### Windows packaging
+
+- **Local unsigned build:** `npm run dist:win` first builds both Windows native helpers (`windows-key-listener.exe` and `windows-fast-paste.exe`) using a Visual Studio Developer terminal or x64 MinGW/LLVM C compiler—or uses `DHWANIFLOW_NATIVE_ARTIFACT_DIR` containing the binaries and a verified `windows-helpers.json` manifest. It fails if valid helpers cannot be produced and never downloads third-party binaries.
+- **Signed release build:** `npm run dist:win:release` requires `WINDOWS_SIGNING_CERTIFICATE` and `WINDOWS_SIGNING_PASSWORD`, verifies trusted executable signatures, and runs `npm run test:release:win` against the packaged app before publishing.
+
+## Additional documentation
+
+- [Architecture](docs/architecture.md)
+- [Manual Test Guide](docs/manual-test.md)
+- [Known Gaps](docs/known-gaps.md)
+- [Benchmark Methodology](docs/benchmark-methodology.md)
 
 ## License
 
-MIT; see LICENSE and THIRD_PARTY_NOTICES.md for upstream, dependency, and bundled font attribution.
+MIT — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
