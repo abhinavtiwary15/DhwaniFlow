@@ -84,7 +84,7 @@ export default function SettingsPage({ section }: SettingsPageProps) {
         setKeyInput("");
         setKeyFeedback({ status: "success", message: "API key saved securely." });
       } else {
-        setKeyFeedback({ error: "Failed to save key" });
+        setKeyFeedback({ error: res?.error || "Failed to save key" });
       }
     } catch (err: any) {
       setKeyFeedback({ error: err?.message || "Failed to save key" });

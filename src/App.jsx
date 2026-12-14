@@ -375,7 +375,7 @@ export default function App() {
     liveTranscript.mounted,
   ]);
   const handleClose = () => {
-    window.electronAPI.hideWindow();
+    window.electronAPI?.hideWindow?.();
   };
   useEffect(() => {
     const handleKeyPress = (e) => {

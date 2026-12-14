@@ -90,7 +90,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
     setSettingsSection(section);
     setShowSettings(true);
   }, []);
-  useEffect(() => window.electronAPI.onOpenSettingsSection?.(openSettings), [openSettings]);
+  useEffect(() => window.electronAPI?.onOpenSettingsSection?.(openSettings), [openSettings]);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background select-none">

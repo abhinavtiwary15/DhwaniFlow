@@ -362,6 +362,7 @@ declare global {
       }>;
       gnaniSaveKey?: (key: string) => Promise<{
         success: boolean;
+        error?: string;
       }>;
       gnaniGetStatus?: () => Promise<{
         configured: boolean;

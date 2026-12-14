@@ -73,8 +73,21 @@ export default function GnaniSetupStep({
   const handleContinue = async () => {
     if (keyInput.trim() && window.electronAPI?.gnaniSaveKey) {
       try {
-        await window.electronAPI.gnaniSaveKey(keyInput.trim());
-      } catch {}
+        const res = await window.electronAPI.gnaniSaveKey(keyInput.trim());
+        if (res?.success === false) {
+          setFeedback({
+            status: "error",
+            message: res.error || t("onboarding.gnani.saveFailed", "Failed to save API key."),
+          });
+          return;
+        }
+      } catch (err: any) {
+        setFeedback({
+          status: "error",
+          message: err?.message || t("onboarding.gnani.saveFailed", "Failed to save API key."),
+        });
+        return;
+      }
     }
     onContinue();
   };
