@@ -142,20 +142,28 @@ test("executor (C02): invokeWindowsInputHelper resolves helper script through pr
     delete require.cache[executorPath];
     const packagedExecutor = require("../../../src/helpers/commands/executor");
 
-    // 1. Script not in resourcesPath -> fails with "Input helper script not found"
-    process.resourcesPath = tmpDir;
-    const missingRes = await packagedExecutor.invokeWindowsInputHelper("press", "enter");
-    assert.deepEqual(missingRes, {
-      success: false,
-      error: "Input helper script not found",
-    });
+    if (process.platform !== "win32") {
+      const nonWinRes = await packagedExecutor.invokeWindowsInputHelper("press", "enter");
+      assert.deepEqual(nonWinRes, {
+        success: false,
+        error: "Windows command actions are unavailable on this platform",
+      });
+    } else {
+      // 1. Script not in resourcesPath -> fails with "Input helper script not found"
+      process.resourcesPath = tmpDir;
+      const missingRes = await packagedExecutor.invokeWindowsInputHelper("press", "enter");
+      assert.deepEqual(missingRes, {
+        success: false,
+        error: "Input helper script not found",
+      });
 
-    // 2. Script placed in resourcesPath -> executes from resourcesPath
-    const realScript = path.resolve(__dirname, "../../../resources/windows-command-helper.ps1");
-    if (fs.existsSync(realScript)) {
-      fs.copyFileSync(realScript, path.join(tmpDir, "windows-command-helper.ps1"));
-      const foundRes = await packagedExecutor.invokeWindowsInputHelper("press", "enter");
-      assert.equal(foundRes.success, true);
+      // 2. Script placed in resourcesPath -> executes from resourcesPath
+      const realScript = path.resolve(__dirname, "../../../resources/windows-command-helper.ps1");
+      if (fs.existsSync(realScript)) {
+        fs.copyFileSync(realScript, path.join(tmpDir, "windows-command-helper.ps1"));
+        const foundRes = await packagedExecutor.invokeWindowsInputHelper("press", "enter");
+        assert.equal(foundRes.success, true);
+      }
     }
   } finally {
     Module._load = previousLoad;
