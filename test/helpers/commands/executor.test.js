@@ -35,11 +35,16 @@ test("executor: Start Menu and built-in app resolution", () => {
   const index = buildAppIndex();
   assert.ok(index.size > 0, "App index must contain entries");
 
-  const notepad = resolveApp("notepad");
-  assert.ok(notepad, "notepad must be resolved");
+  const settings = resolveApp("settings");
+  assert.ok(settings, "settings must be resolved");
 
-  const calculator = resolveApp("calculator");
-  assert.ok(calculator, "calculator must be resolved");
+  if (process.platform === "win32") {
+    const notepad = resolveApp("notepad");
+    assert.ok(notepad, "notepad must be resolved");
+
+    const calculator = resolveApp("calculator");
+    assert.ok(calculator, "calculator must be resolved");
+  }
 
   const unknown = resolveApp("non_existent_fake_app_xyz");
   assert.equal(unknown, null, "Unknown app must return null");
