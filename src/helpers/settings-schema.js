@@ -1,4 +1,3 @@
-const { KNOWN_INDIC_LANGUAGES } = require("./gnani/language-map");
 const booleanKeys = new Set([
   "onboardingCompleted",
   "audioCuesEnabled",
@@ -15,6 +14,8 @@ const enumKeys = {
   activationMode: ["tap", "push"],
   microphoneSelectionMode: ["system", "built-in", "specific"],
   panelStartPosition: ["bottom-left", "bottom-right", "center"],
+  agentMode: ["tutor", "active"],
+  vlmProvider: ["ollama", "lmstudio", "custom"],
 };
 const stringKeys = new Set([
   "uiLanguage",
@@ -23,6 +24,9 @@ const stringKeys = new Set([
   "commandKey",
   "selectedMicDeviceId",
   "selectedMicDeviceLabel",
+  "whisperModel",
+  "vlmEndpoint",
+  "vlmModel",
 ]);
 const numberKeys = { transcriptRetentionDays: [1, 3650], micWarmHoldSeconds: [0, 900] };
 const allowedKeys = new Set([
@@ -30,7 +34,7 @@ const allowedKeys = new Set([
   ...Object.keys(enumKeys),
   ...stringKeys,
   ...Object.keys(numberKeys),
-  "gnaniLanguage",
+  "speechLanguage",
 ]);
 function validateSetting(key, value) {
   if (!allowedKeys.has(key)) throw new Error("Unsupported setting");
@@ -48,16 +52,9 @@ function validateSetting(key, value) {
   )
     throw new Error("Setting outside allowed range");
   if (
-    key === "gnaniLanguage" &&
+    key === "speechLanguage" &&
     (typeof value !== "string" ||
-      value.split(/,\s*/).length > 4 ||
-      !value
-        .split(/,\s*/)
-        .every(
-          (code) =>
-            code === "indic-auto" ||
-            (/^[a-z]{2}-IN$/.test(code) && KNOWN_INDIC_LANGUAGES.has(code.slice(0, 2)))
-        ))
+      !/^(?:auto|[a-z]{2,3}(?:-[A-Z]{2})?)$/.test(value))
   )
     throw new Error("Unsupported speech language");
   return value;

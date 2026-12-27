@@ -41,8 +41,13 @@ export interface SettingsState {
   customDictionary: string[];
   snippets: Snippet[];
 
-  // Gnani Speech Configuration
-  gnaniLanguage: string;
+  // Local Speech & Skydive Agent Configuration
+  speechLanguage: string;
+  whisperModel: string;
+  agentMode: "tutor" | "active";
+  vlmProvider: "ollama" | "lmstudio" | "custom";
+  vlmEndpoint: string;
+  vlmModel: string;
   showLatencyBadge: boolean;
 
   // Actions
@@ -68,7 +73,12 @@ export interface SettingsState {
 
   setTranscriptRetentionDays: (days: number) => void;
   setDataRetentionEnabled: (enabled: boolean) => void;
-  setGnaniLanguage: (gnaniLanguage: string) => void;
+  setSpeechLanguage: (speechLanguage: string) => void;
+  setWhisperModel: (whisperModel: string) => void;
+  setAgentMode: (agentMode: "tutor" | "active") => void;
+  setVlmProvider: (vlmProvider: "ollama" | "lmstudio" | "custom") => void;
+  setVlmEndpoint: (vlmEndpoint: string) => void;
+  setVlmModel: (vlmModel: string) => void;
   setShowLatencyBadge: (showLatencyBadge: boolean) => void;
   updateTranscriptionSettings: (patch: Partial<SettingsState>) => void;
   applyCustomDictionaryFromExternal: (words: string[]) => void;
@@ -87,7 +97,7 @@ async function persistSetting(key: string, value: any) {
     } catch {
       try {
         const persisted = await window.electronAPI?.getSettings?.();
-        if (persisted) useSettingsStore.setState(migrateSettings(persisted));
+        if (persisted) useSettingsStore.setState(migrateSettings(persisted) as Partial<SettingsState>);
       } catch {}
       console.warn("Settings change was not saved");
       return;
@@ -132,7 +142,12 @@ export const useSettingsStore = create<SettingsState>()((set) => ({
   customDictionary: [],
   snippets: [],
 
-  gnaniLanguage: "hi-IN",
+  speechLanguage: "auto",
+  whisperModel: "ggml-base-q5_1.bin",
+  agentMode: "tutor",
+  vlmProvider: "ollama",
+  vlmEndpoint: "http://127.0.0.1:11434",
+  vlmModel: "",
   showLatencyBadge: true,
 
   setUiLanguage: (uiLanguage) => {
@@ -209,9 +224,29 @@ export const useSettingsStore = create<SettingsState>()((set) => ({
     set({ dataRetentionEnabled });
     persistSetting("dataRetentionEnabled", dataRetentionEnabled);
   },
-  setGnaniLanguage: (gnaniLanguage) => {
-    set({ gnaniLanguage });
-    persistSetting("gnaniLanguage", gnaniLanguage);
+  setSpeechLanguage: (speechLanguage) => {
+    set({ speechLanguage });
+    persistSetting("speechLanguage", speechLanguage);
+  },
+  setWhisperModel: (whisperModel) => {
+    set({ whisperModel });
+    persistSetting("whisperModel", whisperModel);
+  },
+  setAgentMode: (agentMode) => {
+    set({ agentMode });
+    persistSetting("agentMode", agentMode);
+  },
+  setVlmProvider: (vlmProvider) => {
+    set({ vlmProvider });
+    persistSetting("vlmProvider", vlmProvider);
+  },
+  setVlmEndpoint: (vlmEndpoint) => {
+    set({ vlmEndpoint });
+    persistSetting("vlmEndpoint", vlmEndpoint);
+  },
+  setVlmModel: (vlmModel) => {
+    set({ vlmModel });
+    persistSetting("vlmModel", vlmModel);
   },
   setShowLatencyBadge: (showLatencyBadge) => {
     set({ showLatencyBadge });

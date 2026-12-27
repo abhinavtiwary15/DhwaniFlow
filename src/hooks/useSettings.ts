@@ -10,7 +10,8 @@ import logger from "../utils/logger";
 export interface TranscriptionSettings {
   uiLanguage: string;
   preferredLanguage: string;
-  gnaniLanguage: string;
+  speechLanguage: string;
+  whisperModel: string;
   showLatencyBadge: boolean;
   customDictionary: string[];
   snippets: Snippet[];

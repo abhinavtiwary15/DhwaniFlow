@@ -225,13 +225,18 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getGpuInfo: () => ipcRenderer.invoke("get-gpu-info"),
   // Media Playback control
 
-  // Gnani Speech-to-Text
-  gnaniTranscribe: (audioBuffer, options) =>
-    ipcRenderer.invoke("gnani:transcribe", audioBuffer, options),
-  gnaniCancel: (requestId) => ipcRenderer.invoke("gnani:cancel", requestId),
-  gnaniTestKey: (key) => ipcRenderer.invoke("gnani:test-key", key),
-  gnaniSaveKey: (key) => ipcRenderer.invoke("gnani:save-key", key),
-  gnaniGetStatus: () => ipcRenderer.invoke("gnani:get-status"),
+  // Local Speech-to-Text (whisper.cpp)
+  sttTranscribe: (audioBuffer, options) =>
+    ipcRenderer.invoke("stt:transcribe", audioBuffer, options),
+  sttCancel: (requestId) => ipcRenderer.invoke("stt:cancel", requestId),
+  sttGetStatus: () => ipcRenderer.invoke("stt:get-status"),
+  sttListModels: () => ipcRenderer.invoke("stt:list-models"),
+  sttDownloadModel: (modelId) => ipcRenderer.invoke("stt:download-model", modelId),
+  sttDeleteModel: (modelId) => ipcRenderer.invoke("stt:delete-model", modelId),
+  onSttModelProgress: registerListener(
+    "stt-model-progress",
+    (callback) => (_event, payload) => callback(payload)
+  ),
   // Logging & Platform
   getLogLevel: () => ipcRenderer.invoke("get-log-level"),
   log: (entry) => ipcRenderer.invoke("app-log", entry),

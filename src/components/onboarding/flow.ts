@@ -7,11 +7,11 @@ export interface OnboardingProgressState {
   total: number;
 }
 
-export type OnboardingStepId = "permissions" | "gnani" | "dictation-hotkey";
+export type OnboardingStepId = "permissions" | "local-setup" | "dictation-hotkey";
 
 export const STEP_ORDER: OnboardingStepId[] = [
   "permissions",
-  "gnani",
+  "local-setup",
   "dictation-hotkey",
 ];
 

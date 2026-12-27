@@ -20,7 +20,12 @@ const ALLOWED_SETTINGS_KEYS = new Set([
   "dataRetentionEnabled",
   "customDictionary",
   "snippets",
-  "gnaniLanguage",
+  "speechLanguage",
+  "whisperModel",
+  "agentMode",
+  "vlmProvider",
+  "vlmEndpoint",
+  "vlmModel",
   "showLatencyBadge",
 ]);
 
@@ -29,12 +34,24 @@ function isRetiredKey(key) {
 }
 
 function migrateSettings(profile) {
-  const migrated = { gnaniLanguage: "hi-IN", showLatencyBadge: true };
+  const migrated = {
+    speechLanguage: "auto",
+    whisperModel: "ggml-base-q5_1.bin",
+    agentMode: "tutor",
+    vlmProvider: "ollama",
+    vlmEndpoint: "http://127.0.0.1:11434",
+    vlmModel: "",
+    showLatencyBadge: true,
+  };
   if (!profile || typeof profile !== "object" || Array.isArray(profile)) return migrated;
   for (const [key, value] of Object.entries(profile))
     if (ALLOWED_SETTINGS_KEYS.has(key)) migrated[key] = value;
-  if (typeof migrated.gnaniLanguage !== "string" || !migrated.gnaniLanguage)
-    migrated.gnaniLanguage = "hi-IN";
+  if (!profile.speechLanguage && typeof profile.gnaniLanguage === "string" && profile.gnaniLanguage) {
+    migrated.speechLanguage =
+      profile.gnaniLanguage === "indic-auto" ? "auto" : profile.gnaniLanguage.split("-")[0];
+  }
+  if (typeof migrated.speechLanguage !== "string" || !migrated.speechLanguage)
+    migrated.speechLanguage = "auto";
   if (typeof migrated.showLatencyBadge !== "boolean") migrated.showLatencyBadge = true;
   return migrated;
 }

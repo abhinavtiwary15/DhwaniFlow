@@ -20,35 +20,29 @@ function classifyError(error) {
       title: "Microphone unavailable",
       description: "Connect the selected microphone or choose another input.",
     };
-  if (/GnaniAuthError|BAD_KEY|401|unauthorized/i.test(message))
+  if (/NO_MODEL|No local Whisper model/i.test(message))
     return {
-      code: "BAD_KEY",
-      title: "Invalid API Key",
-      description: "Check your Gnani API key in Settings.",
+      code: "NO_MODEL",
+      title: "No local Whisper model",
+      description: "Download a local Whisper model in Settings → Speech.",
     };
-  if (/NoKey|NO_KEY|not configured/i.test(message))
+  if (/NO_BINARY|whisper-cli/i.test(message))
     return {
-      code: "NO_KEY",
-      title: "No API Key",
-      description: "Save your Gnani API key in Settings.",
+      code: "NO_BINARY",
+      title: "Local speech engine missing",
+      description: "Local whisper-cli binary was not found. Check Settings → Speech.",
     };
-  if (/RateLimit|rate.limit|429/i.test(message))
+  if (/QUEUE_FULL|queue is busy/i.test(message))
     return {
-      code: "RATE_LIMITED",
-      title: "Provider Rate Limited",
-      description: "Wait a moment before trying again.",
-    };
-  if (/Offline|network|connection/i.test(message))
-    return {
-      code: "OFFLINE",
-      title: "Connection unavailable",
-      description: "Check your internet connection and try again.",
+      code: "QUEUE_FULL",
+      title: "Transcription queue busy",
+      description: "Wait for the current recording to finish and try again.",
     };
   if (/timeout|timed out/i.test(message))
     return {
       code: "TIMEOUT",
       title: "Transcription timed out",
-      description: "The speech service did not finish in time. Try again.",
+      description: "The local speech engine did not finish in time. Try again.",
     };
   return {
     code: "TRANSCRIPTION_FAILED",
@@ -274,10 +268,10 @@ export default class AudioManager {
       this.requestId = requestId;
       const settings = this.preferences();
       const terms = this.isCommandMode ? await this.api.getCommandKeyterms() : undefined;
-      const result = await this.api.gnaniTranscribe(wav, {
+      const result = await this.api.sttTranscribe(wav, {
         requestId,
-        language: settings.gnaniLanguage,
-        format: "transcribe",
+        language: settings.speechLanguage || settings.gnaniLanguage || "auto",
+        modelId: settings.whisperModel,
         ...(terms?.length ? { keyterms: terms } : {}),
       });
       if (generation !== this.generation || this.disposed) return;
@@ -321,7 +315,7 @@ export default class AudioManager {
     this.generation++;
     const requestId = this.requestId;
     this.requestId = null;
-    if (requestId) this.api.gnaniCancel(requestId).catch(() => {});
+    if (requestId) this.api.sttCancel(requestId).catch(() => {});
     this.isProcessing = false;
     this._emit();
     return true;

@@ -16,7 +16,7 @@ const {
   validateWords,
 } = require("./settings-schema");
 const { broadcastToWindows } = require("./windowBroadcast");
-const { registerGnaniIpc, handleCancel } = require("./gnani/gnani-ipc");
+const { registerSttIpc, handleCancel } = require("./stt/stt-ipc");
 const { commandHandler } = require("./commands/handler");
 const { getCommandKeyterms } = require("./commands");
 const debugLogger = require("./debugLogger");
@@ -389,10 +389,10 @@ class IPCHandlers {
         };
       }
     });
-    registerGnaniIpc({
+    registerSttIpc({
       ipcMain,
-      environmentManager: environment,
       databaseManager: db,
+      windowManager: wm,
     });
     const logHandler = (_event, entry) => {
       if (

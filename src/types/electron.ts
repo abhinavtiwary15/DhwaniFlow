@@ -354,23 +354,53 @@ declare global {
         success: boolean;
         cancelled?: boolean;
       }>;
-      gnaniTestKey?: (key?: string) => Promise<{
-        valid: boolean;
-        status?: string;
-        message?: string;
-        error?: string;
-      }>;
-      gnaniSaveKey?: (key: string) => Promise<{
-        success: boolean;
-        error?: string;
-      }>;
-      gnaniGetStatus?: () => Promise<{
-        configured: boolean;
+      sttTranscribe?: (
+        audioBuffer: ArrayBuffer | Uint8Array,
+        options?: {
+          requestId?: string;
+          language?: string;
+          modelId?: string;
+          keyterms?: string[];
+        }
+      ) => Promise<{ text: string }>;
+      sttCancel?: (requestId?: string) => Promise<{ cancelled: boolean }>;
+      sttGetStatus?: () => Promise<{
+        engine: string;
+        binaryAvailable: boolean;
+        modelInstalled: boolean;
+        activeModelId: string | null;
+        preferredModelId: string;
         queueLength?: number;
         activeRequests?: number;
-        model?: string;
         defaultLanguage?: string;
       }>;
+      sttListModels?: () => Promise<
+        Array<{
+          id: string;
+          name: string;
+          sizeLabel: string;
+          sizeBytes: number;
+          recommended: boolean;
+          description: string;
+          installed: boolean;
+          fileSize: number;
+          path: string | null;
+        }>
+      >;
+      sttDownloadModel?: (modelId: string) => Promise<{
+        success: boolean;
+        modelId?: string;
+        error?: string;
+      }>;
+      sttDeleteModel?: (modelId: string) => Promise<{ success: boolean; modelId: string }>;
+      onSttModelProgress?: (
+        callback: (progress: {
+          modelId: string;
+          downloadedBytes: number;
+          totalBytes: number;
+          percent: number;
+        }) => void
+      ) => () => void;
 
       // Logging
       getLogLevel?: () => Promise<string>;

@@ -79,8 +79,8 @@ class DatabaseManager {
       errorCode = null,
       routeKind = null,
       clientTranscriptionId = randomUUID(),
-      provider = "gnani",
-      model = "prisma-v3.0",
+      provider = "whisper.cpp",
+      model = "ggml-base-q5_1.bin",
       audioDurationMs = null,
     } = options;
     if (!["completed", "failed"].includes(status)) throw new Error("Invalid transcription status");

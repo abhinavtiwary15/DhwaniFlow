@@ -2,7 +2,7 @@ import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import OnboardingShell from "./onboarding/OnboardingShell";
 import CompactPermissionsStep from "./onboarding/CompactPermissionsStep";
-import GnaniSetupStep from "./onboarding/GnaniSetupStep";
+import LocalSetupStep from "./onboarding/LocalSetupStep";
 import ShortcutSetupStep from "./onboarding/ShortcutSetupStep";
 import { usePermissions } from "../hooks/usePermissions";
 import { useSettingsStore } from "../stores/settingsStore";
@@ -23,7 +23,7 @@ export default function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   const permissions = usePermissions();
 
   const [currentStep, setCurrentStep] = useState<OnboardingStepId>(() => {
-    return permissions.micPermissionGranted ? "gnani" : "permissions";
+    return permissions.micPermissionGranted ? "local-setup" : "permissions";
   });
 
   const [hotkey, setHotkey] = useState<string>(() => {
@@ -47,15 +47,15 @@ export default function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     return (
       <CompactPermissionsStep
         permissions={permissions}
-        onContinue={() => setCurrentStep("gnani")}
+        onContinue={() => setCurrentStep("local-setup")}
         progress={progress}
       />
     );
   }
 
-  if (currentStep === "gnani") {
+  if (currentStep === "local-setup") {
     return (
-      <GnaniSetupStep
+      <LocalSetupStep
         onBack={() => setCurrentStep("permissions")}
         onContinue={() => setCurrentStep("dictation-hotkey")}
         progress={progress}
@@ -65,7 +65,7 @@ export default function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
 
   return (
     <OnboardingShell
-      onBack={() => setCurrentStep("gnani")}
+      onBack={() => setCurrentStep("local-setup")}
       onContinue={handleFinish}
       continueLabel={t("onboarding.getStarted", "Start Dictating")}
       progress={progress}

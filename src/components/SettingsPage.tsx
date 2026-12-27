@@ -38,15 +38,34 @@ export default function SettingsPage({ section }: SettingsPageProps) {
   const [appVersion, setAppVersion] = useState<string>("");
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
 
-  const [isKeyConfigured, setIsKeyConfigured] = useState(false);
-  const [keyInput, setKeyInput] = useState("");
-  const [keyFeedback, setKeyFeedback] = useState<{
+  const [sttModels, setSttModels] = useState<
+    Array<{
+      id: string;
+      name: string;
+      sizeLabel: string;
+      description: string;
+      installed: boolean;
+    }>
+  >([]);
+  const [sttBinaryReady, setSttBinaryReady] = useState<boolean>(false);
+  const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
+  const [downloadPercent, setDownloadPercent] = useState<number>(0);
+  const [sttFeedback, setSttFeedback] = useState<{
     status?: string;
     message?: string;
     error?: string;
   } | null>(null);
-  const [isSavingKey, setIsSavingKey] = useState(false);
-  const [isTestingKey, setIsTestingKey] = useState(false);
+
+  const refreshSttState = async () => {
+    try {
+      const [status, list] = await Promise.all([
+        window.electronAPI?.sttGetStatus?.(),
+        window.electronAPI?.sttListModels?.(),
+      ]);
+      if (status) setSttBinaryReady(Boolean(status.binaryAvailable));
+      if (Array.isArray(list)) setSttModels(list);
+    } catch {}
+  };
 
   useEffect(() => {
     if (window.electronAPI?.getGpuInfo) {
@@ -63,50 +82,45 @@ export default function SettingsPage({ section }: SettingsPageProps) {
         })
         .catch(() => {});
     }
-    if (window.electronAPI?.gnaniGetStatus) {
-      window.electronAPI
-        .gnaniGetStatus()
-        .then((status) => {
-          setIsKeyConfigured(Boolean(status?.configured));
-        })
-        .catch(() => {});
-    }
+    void refreshSttState();
   }, []);
 
-  const handleSaveGnaniKey = async () => {
-    if (!keyInput.trim()) return;
-    setIsSavingKey(true);
-    setKeyFeedback(null);
+  useEffect(() => {
+    const dispose = window.electronAPI?.onSttModelProgress?.((p) => {
+      if (p?.modelId === downloadingModelId) {
+        setDownloadPercent(p.percent || 0);
+      }
+    });
+    return () => dispose?.();
+  }, [downloadingModelId]);
+
+  const handleDownloadModel = async (modelId: string) => {
+    setDownloadingModelId(modelId);
+    setDownloadPercent(0);
+    setSttFeedback(null);
     try {
-      const res = await window.electronAPI?.gnaniSaveKey?.(keyInput.trim());
+      const res = await window.electronAPI?.sttDownloadModel?.(modelId);
       if (res?.success) {
-        setIsKeyConfigured(true);
-        setKeyInput("");
-        setKeyFeedback({ status: "success", message: "API key saved securely." });
+        settings.setWhisperModel(modelId);
+        setSttFeedback({ status: "success", message: `Installed ${modelId} locally.` });
+        await refreshSttState();
       } else {
-        setKeyFeedback({ error: res?.error || "Failed to save key" });
+        setSttFeedback({ error: res?.error || "Failed to download model" });
       }
     } catch (err: any) {
-      setKeyFeedback({ error: err?.message || "Failed to save key" });
+      setSttFeedback({ error: err?.message || "Failed to download model" });
     } finally {
-      setIsSavingKey(false);
+      setDownloadingModelId(null);
     }
   };
 
-  const handleTestGnaniKey = async () => {
-    setIsTestingKey(true);
-    setKeyFeedback(null);
+  const handleDeleteModel = async (modelId: string) => {
+    setSttFeedback(null);
     try {
-      const res = await window.electronAPI?.gnaniTestKey?.(keyInput.trim() || undefined);
-      if (res?.valid) {
-        setKeyFeedback({ status: "success", message: res.message || "Key format verified." });
-      } else {
-        setKeyFeedback({ error: res?.error || "Invalid key format." });
-      }
+      await window.electronAPI?.sttDeleteModel?.(modelId);
+      await refreshSttState();
     } catch (err: any) {
-      setKeyFeedback({ error: err?.message || "Validation failed" });
-    } finally {
-      setIsTestingKey(false);
+      setSttFeedback({ error: err?.message || "Failed to remove model" });
     }
   };
 
@@ -366,74 +380,107 @@ export default function SettingsPage({ section }: SettingsPageProps) {
             <p className="text-xs text-muted-foreground">
               {t(
                 "settings.speech.description",
-                "Gnani Hinglish voice dictation engine configuration."
+                "Local offline speech recognition powered by whisper.cpp (zero API keys)."
               )}
             </p>
           </div>
 
-          <SettingsSection title={t("settings.speech.engine", "Gnani Speech API")}>
+          <SettingsSection title={t("settings.speech.engine", "Local Whisper Engine")}>
             <div className="space-y-3 py-2">
               <div className="flex items-center justify-between">
                 <div>
                   <h4 className="text-sm font-medium text-foreground">
-                    {t("settings.speech.apiKey", "Gnani API Key")}
+                    {t("settings.speech.localRuntime", "whisper.cpp Runtime")}
                   </h4>
                   <p className="text-xs text-muted-foreground">
-                    {t("settings.speech.apiKeyDesc", "Your Vachana STT v3 API authentication key.")}
+                    {t(
+                      "settings.speech.localRuntimeDesc",
+                      "Select and manage GGML models stored locally on your machine."
+                    )}
                   </p>
                 </div>
-                {isKeyConfigured ? (
+                {sttBinaryReady ? (
                   <Badge
                     variant="outline"
                     className="text-[11px] border-emerald-500/40 text-emerald-500 bg-emerald-500/10 flex items-center gap-1"
                   >
                     <Check size={12} />
-                    {t("settings.speech.configured", "Configured")}
+                    {t("settings.speech.ready", "Binary Ready")}
                   </Badge>
                 ) : (
                   <Badge
                     variant="outline"
                     className="text-[11px] border-amber-500/40 text-amber-500 bg-amber-500/10"
                   >
-                    {t("settings.speech.notConfigured", "Not Configured")}
+                    {t("settings.speech.binaryMissing", "Binary Missing")}
                   </Badge>
                 )}
               </div>
 
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  placeholder={
-                    isKeyConfigured
-                      ? "••••••••••••••••"
-                      : t("settings.speech.keyPlaceholder", "Enter Gnani API key...")
-                  }
-                  value={keyInput}
-                  onChange={(e) => setKeyInput(e.target.value)}
-                  className="flex-1 rounded-md border border-border bg-background px-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                />
-                <Button
-                  size="sm"
-                  onClick={handleSaveGnaniKey}
-                  disabled={!keyInput.trim() || isSavingKey}
-                >
-                  {isSavingKey ? t("common.saving", "Saving...") : t("common.save", "Save")}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleTestGnaniKey}
-                  disabled={(!keyInput.trim() && !isKeyConfigured) || isTestingKey}
-                >
-                  {isTestingKey ? t("common.testing", "Testing...") : t("common.test", "Test")}
-                </Button>
+              <div className="space-y-2">
+                {sttModels.map((model) => {
+                  const isActive = settings.whisperModel === model.id;
+                  const isDownloading = downloadingModelId === model.id;
+                  return (
+                    <div
+                      key={model.id}
+                      className={`flex items-center justify-between gap-2 rounded-lg border p-2.5 text-xs ${
+                        isActive ? "border-primary bg-primary/10" : "border-border bg-card/40"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-foreground">
+                          {model.name}{" "}
+                          <span className="text-[11px] text-muted-foreground">
+                            ({model.sizeLabel})
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground truncate">
+                          {model.description}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {model.installed ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant={isActive ? "default" : "outline"}
+                              onClick={() => settings.setWhisperModel(model.id)}
+                              className="h-7 text-[11px]"
+                            >
+                              {isActive ? "Active" : "Use"}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => void handleDeleteModel(model.id)}
+                              className="h-7 text-[11px] text-destructive"
+                            >
+                              Delete
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={Boolean(downloadingModelId)}
+                            onClick={() => void handleDownloadModel(model.id)}
+                            className="h-7 text-[11px]"
+                          >
+                            {isDownloading ? `${downloadPercent}%` : "Download"}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
-              {keyFeedback?.message && (
-                <p className="text-xs text-emerald-500">{keyFeedback.message}</p>
+              {sttFeedback?.message && (
+                <p className="text-xs text-emerald-500">{sttFeedback.message}</p>
               )}
-              {keyFeedback?.error && (
-                <p className="text-xs text-destructive">{keyFeedback.error}</p>
+              {sttFeedback?.error && (
+                <p className="text-xs text-destructive">{sttFeedback.error}</p>
               )}
             </div>
 
@@ -441,28 +488,26 @@ export default function SettingsPage({ section }: SettingsPageProps) {
               label={t("settings.speech.language", "Dictation Language")}
               description={t(
                 "settings.speech.languageDesc",
-                "Target language and script style for speech recognition."
+                "Target language for local whisper.cpp transcription."
               )}
             >
               <select
-                value={settings.gnaniLanguage || "hi-IN"}
-                onChange={(e) => settings.setGnaniLanguage(e.target.value)}
+                value={settings.speechLanguage || "auto"}
+                onChange={(e) => settings.setSpeechLanguage(e.target.value)}
                 className="text-xs rounded border border-border bg-background p-1.5 text-foreground"
               >
-                <option value="hi-IN">Hindi / Hinglish (hi-IN)</option>
-                <option value="en-IN">Indian English (en-IN)</option>
-                <option value="indic-auto">Auto-detect Indic (indic-auto)</option>
-                <option value="ta-IN">Tamil (ta-IN)</option>
-                <option value="te-IN">Telugu (te-IN)</option>
-                <option value="kn-IN">Kannada (kn-IN)</option>
-                <option value="mr-IN">Marathi (mr-IN)</option>
-                <option value="bn-IN">Bengali (bn-IN)</option>
-                <option value="gu-IN">Gujarati (gu-IN)</option>
-                <option value="pa-IN">Punjabi (pa-IN)</option>
-                <option value="ml-IN">Malayalam (ml-IN)</option>
-                <option value="ur-IN">Urdu (ur-IN)</option>
-                <option value="or-IN">Odia (or-IN)</option>
-                <option value="as-IN">Assamese (as-IN)</option>
+                <option value="auto">Auto-detect (Multilingual / Hinglish)</option>
+                <option value="en">English (en)</option>
+                <option value="hi">Hindi / Hinglish (hi)</option>
+                <option value="ta">Tamil (ta)</option>
+                <option value="te">Telugu (te)</option>
+                <option value="kn">Kannada (kn)</option>
+                <option value="mr">Marathi (mr)</option>
+                <option value="bn">Bengali (bn)</option>
+                <option value="gu">Gujarati (gu)</option>
+                <option value="pa">Punjabi (pa)</option>
+                <option value="ml">Malayalam (ml)</option>
+                <option value="ur">Urdu (ur)</option>
               </select>
             </SettingsRow>
           </SettingsSection>
@@ -654,10 +699,10 @@ export default function SettingsPage({ section }: SettingsPageProps) {
           <SettingsSection title={t("settings.about.creditsTitle", "Credits & Attribution")}>
             <div className="p-3 rounded-lg border border-border/60 bg-card/40 space-y-2">
               <p className="text-xs text-foreground font-medium">
-                DhwaniFlow is built on OpenWhispr (MIT)
+                Independent Local-First Open-Source Desktop Voice & Computer-Use Agent (MIT)
               </p>
               <p className="text-[11px] text-muted-foreground">
-                Speech-to-Text foundation model powered by Gnani Prisma v3.0 STT API.
+                Powered locally by whisper.cpp and local Vision-Language Models (Ollama / LM Studio).
               </p>
             </div>
           </SettingsSection>
