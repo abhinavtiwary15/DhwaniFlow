@@ -44,20 +44,12 @@ describe("whisper-client local STT", () => {
     // Create a fake GGML model file (> 1 MB to pass size check)
     fs.writeFileSync(path.join(modelsDir, "ggml-base-q5_1.bin"), Buffer.alloc(1024 * 1024 + 64));
 
-    // Create a fake whisper-cli wrapper script (.cmd on Windows, .sh on POSIX)
-    const scriptPath = path.join(tmpDir, "fake-whisper.js");
+    // Create a fake whisper-cli wrapper script (.js for dev/test runner)
+    fakeCliPath = path.join(tmpDir, "whisper-cli.js");
     fs.writeFileSync(
-      scriptPath,
-      `process.stdout.write(process.argv.includes('--prompt') ? 'hello skydive prompt' : 'hello local whisper');\n`
+      fakeCliPath,
+      `process.stdout.write(process.argv.includes('--prompt') ? 'hello prompt' : 'hello local speech');\n`
     );
-    if (process.platform === "win32") {
-      fakeCliPath = path.join(tmpDir, "whisper-cli.cmd");
-      fs.writeFileSync(fakeCliPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`);
-    } else {
-      fakeCliPath = path.join(tmpDir, "whisper-cli");
-      fs.writeFileSync(fakeCliPath, `#!/usr/bin/env node\nrequire(${JSON.stringify(scriptPath)});\n`);
-      fs.chmodSync(fakeCliPath, 0o755);
-    }
 
     process.env.DHWANIFLOW_WHISPER_CLI = fakeCliPath;
     process.env.DHWANIFLOW_MODELS_DIR = modelsDir;
@@ -87,7 +79,7 @@ describe("whisper-client local STT", () => {
       language: "hi-IN",
       keyterms: ["Kubernetes", "Docker"],
     });
-    assert.equal(text, "hello skydive prompt");
+    assert.equal(text, "hello prompt");
   });
 
   test("transcribe throws SttMissingModelError when no model is installed", async () => {

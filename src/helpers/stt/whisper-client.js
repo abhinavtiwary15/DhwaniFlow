@@ -225,14 +225,19 @@ async function runWhisperOnChunk({
           "whisper-cli": "./whisper-cli",
           "whisper-cli.exe": ".\\whisper-cli.exe",
         };
+        const STATIC_DEV_SCRIPT = {
+          "whisper-cli.mjs": "./whisper-cli.mjs",
+          "whisper-cli.js": "./whisper-cli.js",
+        };
         const binName = path.basename(binaryPath).toLowerCase();
         const binDir = path.dirname(binaryPath);
         if (
-          process.platform === "win32" &&
           isUnpackagedDevOrTest() &&
-          (binName === "whisper-cli.cmd" || binName === "whisper-cli.bat")
+          Object.prototype.hasOwnProperty.call(STATIC_DEV_SCRIPT, binName)
         ) {
-          child = spawn("cmd.exe", ["/c", binaryPath, ...args], {
+          child = spawn(process.execPath, [STATIC_DEV_SCRIPT[binName], ...args], {
+            cwd: binDir,
+            env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
             windowsHide: true,
             shell: false,
             stdio: ["ignore", "pipe", "pipe"],

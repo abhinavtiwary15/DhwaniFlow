@@ -406,9 +406,9 @@ async function main() {
   await fakeServer.start();
   console.log(`[E2E] Local fake STT & Ollama server running at http://127.0.0.1:${fakeServer.port}`);
 
-  const fakeWhisperScript = path.join(scratchDir, "fake-whisper.mjs");
+  const fakeWhisperCli = path.join(scratchDir, "whisper-cli.mjs");
   fs.writeFileSync(
-    fakeWhisperScript,
+    fakeWhisperCli,
     `
 import fs from "node:fs";
 const args = process.argv.slice(2);
@@ -435,16 +435,6 @@ const data = await res.json();
 process.stdout.write(data.transcript || "");
 `
   );
-
-  let fakeWhisperCli;
-  if (process.platform === "win32") {
-    fakeWhisperCli = path.join(scratchDir, "whisper-cli.cmd");
-    fs.writeFileSync(fakeWhisperCli, `@echo off\r\n"${process.execPath}" "${fakeWhisperScript}" %*\r\n`);
-  } else {
-    fakeWhisperCli = path.join(scratchDir, "whisper-cli");
-    fs.writeFileSync(fakeWhisperCli, `#!/usr/bin/env bash\n"${process.execPath}" "${fakeWhisperScript}" "$@"\n`);
-    fs.chmodSync(fakeWhisperCli, 0o755);
-  }
 
   const cdpPort = await getFreePort();
   const inspectPort = await getFreePort();
