@@ -129,12 +129,12 @@ test("log-level settings never opt a packaged Windows build into console logging
   const cases = [
     { name: "--log-level", argv: ["--log-level=debug"] },
     {
-      name: "OPENWHISPR_LOG_LEVEL=debug",
-      env: { OPENWHISPR_LOG_LEVEL: "debug" },
+      name: "DHWANIFLOW_LOG_LEVEL=debug",
+      env: { DHWANIFLOW_LOG_LEVEL: "debug" },
     },
     {
-      name: "OPENWHISPR_LOG_LEVEL=info",
-      env: { OPENWHISPR_LOG_LEVEL: "info" },
+      name: "DHWANIFLOW_LOG_LEVEL=info",
+      env: { DHWANIFLOW_LOG_LEVEL: "info" },
     },
     { name: "LOG_LEVEL", env: { LOG_LEVEL: "debug" } },
   ];
@@ -188,11 +188,11 @@ test("development and non-Windows packaged builds preserve console logging", asy
 test(
   "packaged Windows retains debug logs in the file sink while suppressing the console",
   async () => {
-    const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), "openwhispr-debug-logger-"));
+    const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), "dhwaniflow-debug-logger-"));
     const logger = loadLogger({
       platform: "win32",
       isPackaged: true,
-      env: { OPENWHISPR_LOG_LEVEL: "debug" },
+      env: { DHWANIFLOW_LOG_LEVEL: "debug" },
       isReady: true,
       userDataPath,
     });

@@ -52,6 +52,8 @@ function migrateSettings(profile) {
   }
   if (typeof migrated.speechLanguage !== "string" || !migrated.speechLanguage)
     migrated.speechLanguage = "auto";
+  if (typeof migrated.whisperModel !== "string" || !migrated.whisperModel.endsWith(".bin"))
+    migrated.whisperModel = "ggml-base-q5_1.bin";
   if (typeof migrated.showLatencyBadge !== "boolean") migrated.showLatencyBadge = true;
   return migrated;
 }

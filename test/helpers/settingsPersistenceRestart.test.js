@@ -11,7 +11,7 @@ test("production settings SQL survives close and restart without an ABI-dependen
   const first = new DatabaseManager(options);
   const expected = {
     autoPasteEnabled: false,
-    gnaniLanguage: "en-IN",
+    speechLanguage: "en-IN",
     startMinimized: true,
     panelStartPosition: "center",
   };

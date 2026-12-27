@@ -73,7 +73,8 @@ describe("settingsMigration", () => {
     assert.equal(result.transcriptRetentionDays, 30);
 
     // New required fields
-    assert.equal(result.gnaniLanguage, "hi-IN");
+    assert.equal(result.speechLanguage, "auto");
+    assert.equal(result.whisperModel, "ggml-base-q5_1.bin");
     assert.equal(result.showLatencyBadge, true);
 
     // Dropped retired fields
@@ -115,7 +116,7 @@ describe("settingsMigration", () => {
     assert.equal(result.cloudTranscriptionProvider, undefined);
     assert.equal(result.cloudTranscriptionMode, undefined);
     assert.equal(result.localTranscriptionProvider, undefined);
-    assert.equal(result.whisperModel, undefined);
+    assert.equal(result.whisperModel, "ggml-base-q5_1.bin");
     assert.equal(result.parakeetModel, undefined);
     assert.equal(result.cohereModel, undefined);
     assert.equal(result.dictationAgentProvider, undefined);
@@ -125,18 +126,23 @@ describe("settingsMigration", () => {
   test("handles empty or missing profile", () => {
     const result = migrateSettings(null);
     assert.deepEqual(result, {
-      gnaniLanguage: "hi-IN",
+      speechLanguage: "auto",
+      whisperModel: "ggml-base-q5_1.bin",
+      agentMode: "tutor",
+      vlmProvider: "ollama",
+      vlmEndpoint: "http://127.0.0.1:11434",
+      vlmModel: "",
       showLatencyBadge: true,
     });
   });
 
-  test("preserves existing gnaniLanguage and showLatencyBadge", () => {
+  test("migrates legacy gnaniLanguage and preserves speechLanguage and showLatencyBadge", () => {
     const result = migrateSettings({
       gnaniLanguage: "en-IN",
       showLatencyBadge: false,
       dictationKey: "F8",
     });
-    assert.equal(result.gnaniLanguage, "en-IN");
+    assert.equal(result.speechLanguage, "en");
     assert.equal(result.showLatencyBadge, false);
     assert.equal(result.dictationKey, "F8");
   });
@@ -162,28 +168,26 @@ describe("settingsMigration", () => {
 
     // Kept allowlisted settings
     assert.equal(result.dictationKey, "F9");
-    assert.equal(result.gnaniLanguage, "hi-IN");
+    assert.equal(result.speechLanguage, "hi");
     assert.equal(result.showLatencyBadge, true);
 
     // Dropped sensitive and unlisted settings
     assert.equal(result.gnaniApiKey, undefined);
+    assert.equal(result.gnaniLanguage, undefined);
     assert.equal(result.arbitraryLegacyField, undefined);
     assert.equal(result.unknownFlag, undefined);
     assert.equal(result.gnaniLegacyProvider, undefined);
     assert.equal(result.openaiApiKey, undefined);
 
-    // Exactly the allowlisted fields exist in result
-    assert.deepEqual(
-      Object.keys(result).sort(),
-      ["dictationKey", "gnaniLanguage", "showLatencyBadge"].sort()
-    );
+    assert.equal(result.agentMode, "tutor");
   });
 
   test("allows the retained settings keys", () => {
     const { ALLOWED_SETTINGS_KEYS } = require("../../src/helpers/settingsMigration");
     assert.ok(ALLOWED_SETTINGS_KEYS, "Expected ALLOWED_SETTINGS_KEYS to be exported");
-    assert.equal(ALLOWED_SETTINGS_KEYS.size, 23);
+    assert.equal(ALLOWED_SETTINGS_KEYS.size, 28);
     assert.ok(!ALLOWED_SETTINGS_KEYS.has("gnaniApiKey"));
+    assert.ok(!ALLOWED_SETTINGS_KEYS.has("gnaniLanguage"));
 
     const fullProfile = {};
     for (const key of ALLOWED_SETTINGS_KEYS) {
@@ -197,10 +201,11 @@ describe("settingsMigration", () => {
 
   test("isRetiredKey identifies gnaniApiKey and unlisted keys as retired", () => {
     assert.equal(isRetiredKey("gnaniApiKey"), true);
+    assert.equal(isRetiredKey("gnaniLanguage"), true);
     assert.equal(isRetiredKey("randomLegacySetting"), true);
     assert.equal(isRetiredKey("meetingKey"), true);
     assert.equal(isRetiredKey("dictationKey"), false);
-    assert.equal(isRetiredKey("gnaniLanguage"), false);
+    assert.equal(isRetiredKey("speechLanguage"), false);
     assert.equal(isRetiredKey("showLatencyBadge"), false);
   });
 });

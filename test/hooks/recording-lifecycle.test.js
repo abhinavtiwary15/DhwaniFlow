@@ -29,13 +29,13 @@ async function setup(t) {
       return true;
     },
     cancelVoiceCommand: async () => true,
-    gnaniCancel: async () => true,
+    sttCancel: async () => true,
     dictationLifecycleStateChanged() {},
     pasteText: async (value) => {
       pastes.push(value);
       return { pasted: true };
     },
-    gnaniTranscribe: async (wav, options) => {
+    sttTranscribe: async (wav, options) => {
       requests.push({ wav, options });
       return { text: "synthetic dictated text" };
     },
@@ -172,7 +172,7 @@ test("actual React hook keeps the production manager and capture alive across re
   assert.equal(bytes.getUint32(24, true), 16000);
   assert.equal(bytes.getUint16(22, true), 1);
   assert.equal(bytes.getUint16(34, true), 16);
-  assert.equal(x.requests[0].options.format, "transcribe");
+  assert.equal(x.requests[0].options.language, "auto");
   assert.equal(x.tracks[0].readyState, "ended");
 });
 test("permission denial clears preparing and produces an actual error presentation", async (t) => {
@@ -191,7 +191,7 @@ test("permission denial clears preparing and produces an actual error presentati
 test("cancel during upload prevents a late transcript from pasting", async (t) => {
   const x = await setup(t);
   let finish;
-  x.api.gnaniTranscribe = () =>
+  x.api.sttTranscribe = () =>
     new Promise((resolve) => {
       finish = resolve;
     });

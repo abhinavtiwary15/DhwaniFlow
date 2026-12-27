@@ -11,7 +11,7 @@ test("F05: useSettingsStore notifies IPC and handles broadcast for privacy setti
         ipcSetCalls.push({ key, value });
         return Promise.resolve(true);
       },
-      getSettings: () => Promise.resolve({ autoPasteEnabled: false, gnaniLanguage: "en-IN" }),
+      getSettings: () => Promise.resolve({ autoPasteEnabled: false, speechLanguage: "en" }),
       onSettingUpdated: (cb: (data: { key?: string; value?: any }) => void) => {
         onSettingUpdatedListener = cb;
         return () => {
@@ -39,9 +39,9 @@ test("F05: useSettingsStore notifies IPC and handles broadcast for privacy setti
   // 2. Initializing settings must rehydrate getSettings() from main process
   await initializeSettings();
   assert.equal(
-    getSettings().gnaniLanguage,
-    "en-IN",
-    "initializeSettings must rehydrate gnaniLanguage from getSettings IPC"
+    getSettings().speechLanguage,
+    "en",
+    "initializeSettings must rehydrate speechLanguage from getSettings IPC"
   );
 
   // 3. Receiving onSettingUpdated broadcast for dataRetentionEnabled must update store
