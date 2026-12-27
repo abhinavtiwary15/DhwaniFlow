@@ -7,7 +7,7 @@ const {
   shouldSendFormat,
   buildKeytermsPayload,
   MAX_KEYTERMS_COUNT,
-} = require("../../../src/helpers/gnani/keyterms");
+} = require("../../../src/helpers/stt/keyterms");
 
 describe("keyterms", () => {
   describe("buildKeyterms", () => {

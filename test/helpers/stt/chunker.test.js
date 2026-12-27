@@ -1,8 +1,8 @@
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 
-const { createWavHeader } = require("../../../src/helpers/gnani/wav-utils");
-const { splitWav, joinTranscripts, cleanWord } = require("../../../src/helpers/gnani/chunker");
+const { createWavHeader } = require("../../../src/helpers/stt/wav-utils");
+const { splitWav, joinTranscripts, cleanWord } = require("../../../src/helpers/stt/chunker");
 
 /**
  * Helper to generate synthetic WAV with tone and silent sections.

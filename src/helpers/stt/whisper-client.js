@@ -221,7 +221,13 @@ async function runWhisperOnChunk({
       }
 
       try {
-        child = spawn(binaryPath, args, {
+        const isTestBatch =
+          process.platform === "win32" &&
+          isUnpackagedDevOrTest() &&
+          /\.(?:cmd|bat)$/i.test(binaryPath);
+        const spawnCmd = isTestBatch ? process.env.ComSpec || "cmd.exe" : binaryPath;
+        const spawnArgs = isTestBatch ? ["/c", binaryPath, ...args] : args;
+        child = spawn(spawnCmd, spawnArgs, {
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
         });

@@ -2,7 +2,7 @@ const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 
 const { wavFromFloat32, TARGET_SAMPLE_RATE } = require("../../../src/audio/wav-encoder");
-const { validateWavHeader, isValid16kMonoWav } = require("../../../src/helpers/gnani/wav-utils");
+const { validateWavHeader, isValid16kMonoWav } = require("../../../src/helpers/stt/wav-utils");
 
 describe("wav-encoder", () => {
   describe("wavFromFloat32 (pure function)", () => {

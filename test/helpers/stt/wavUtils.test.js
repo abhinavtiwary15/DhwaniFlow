@@ -8,7 +8,7 @@ const {
   computeDuration,
   sliceWav,
   WavValidationError,
-} = require("../../../src/helpers/gnani/wav-utils");
+} = require("../../../src/helpers/stt/wav-utils");
 
 function createSyntheticWav(
   durationSec = 1.0,
