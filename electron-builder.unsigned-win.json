@@ -90,6 +90,10 @@
       "to": "windows-command-helper.ps1"
     },
     {
+      "from": "resources/windows-uia-helper.ps1",
+      "to": "windows-uia-helper.ps1"
+    },
+    {
       "from": "LICENSE",
       "to": "LICENSE.dhwaniflow"
     },

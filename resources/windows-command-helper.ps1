@@ -30,7 +30,10 @@ $ALLOWED_ACTIONS = @(
     "undo",
     "select_all",
     "screenshot",
-    "switch_app"
+    "switch_app",
+    "click_at",
+    "double_click_at",
+    "right_click_at"
 )
 
 if ($Action -notin $ALLOWED_ACTIONS) {
@@ -43,6 +46,8 @@ Add-Type -MemberDefinition @"
 public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 [DllImport("user32.dll")]
 public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+[DllImport("user32.dll")]
+public static extern bool SetCursorPos(int X, int Y);
 "@ -Name "WinInputApi" -Namespace "DhwaniFlowInput"
 
 function Send-KeyChord([byte[]]$downKeys, [byte[]]$upKeys) {
@@ -175,5 +180,44 @@ public static extern bool ShowWindowAsync(System.IntPtr handle, int command);
         if (-not [DhwaniFlow.FocusWindow]::SetForegroundWindow($commandTarget.MainWindowHandle)) {
             throw 'Application could not receive focus'
         }
+    }
+    "click_at" {
+        if ($Param1 -notmatch '^\d+$' -or $Param2 -notmatch '^\d+$') {
+            Write-Error "Invalid coordinates"
+            exit 1
+        }
+        $x = [Math]::Max(0, [Math]::Min(16384, [int]$Param1))
+        $y = [Math]::Max(0, [Math]::Min(16384, [int]$Param2))
+        [void][DhwaniFlowInput.WinInputApi]::SetCursorPos($x, $y)
+        Start-Sleep -Milliseconds 25
+        [DhwaniFlowInput.WinInputApi]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [DhwaniFlowInput.WinInputApi]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    "double_click_at" {
+        if ($Param1 -notmatch '^\d+$' -or $Param2 -notmatch '^\d+$') {
+            Write-Error "Invalid coordinates"
+            exit 1
+        }
+        $x = [Math]::Max(0, [Math]::Min(16384, [int]$Param1))
+        $y = [Math]::Max(0, [Math]::Min(16384, [int]$Param2))
+        [void][DhwaniFlowInput.WinInputApi]::SetCursorPos($x, $y)
+        Start-Sleep -Milliseconds 25
+        [DhwaniFlowInput.WinInputApi]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [DhwaniFlowInput.WinInputApi]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 60
+        [DhwaniFlowInput.WinInputApi]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [DhwaniFlowInput.WinInputApi]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    }
+    "right_click_at" {
+        if ($Param1 -notmatch '^\d+$' -or $Param2 -notmatch '^\d+$') {
+            Write-Error "Invalid coordinates"
+            exit 1
+        }
+        $x = [Math]::Max(0, [Math]::Min(16384, [int]$Param1))
+        $y = [Math]::Max(0, [Math]::Min(16384, [int]$Param2))
+        [void][DhwaniFlowInput.WinInputApi]::SetCursorPos($x, $y)
+        Start-Sleep -Milliseconds 25
+        [DhwaniFlowInput.WinInputApi]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
+        [DhwaniFlowInput.WinInputApi]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
     }
 }
