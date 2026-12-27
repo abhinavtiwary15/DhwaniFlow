@@ -221,16 +221,32 @@ async function runWhisperOnChunk({
       }
 
       try {
+        const ALLOWED_WHISPER_BINARIES = new Set([
+          "whisper-cli",
+          "whisper-cli.exe",
+          "whisper-cli.cmd",
+          "whisper-cli.bat",
+        ]);
+        const binName = path.basename(binaryPath).toLowerCase();
+        if (!ALLOWED_WHISPER_BINARIES.has(binName)) {
+          finish(new SttError("Unsupported speech binary", "BINARY_SPAWN_ERROR"));
+          return;
+        }
         const isTestBatch =
           process.platform === "win32" &&
           isUnpackagedDevOrTest() &&
-          /\.(?:cmd|bat)$/i.test(binaryPath);
-        const spawnCmd = isTestBatch ? process.env.ComSpec || "cmd.exe" : binaryPath;
-        const spawnArgs = isTestBatch ? ["/c", binaryPath, ...args] : args;
-        child = spawn(spawnCmd, spawnArgs, {
-          windowsHide: true,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+          (binName === "whisper-cli.cmd" || binName === "whisper-cli.bat");
+        child = isTestBatch
+          ? spawn("cmd.exe", ["/c", binaryPath, ...args], {
+              windowsHide: true,
+              shell: false,
+              stdio: ["ignore", "pipe", "pipe"],
+            })
+          : spawn(binaryPath, args, {
+              windowsHide: true,
+              shell: false,
+              stdio: ["ignore", "pipe", "pipe"],
+            });
       } catch (err) {
         finish(new SttError(`Failed to start whisper-cli: ${err.message}`, "BINARY_SPAWN_ERROR"));
         return;

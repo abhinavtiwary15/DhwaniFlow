@@ -489,8 +489,21 @@ class TextEditMonitor extends EventEmitter {
       textPreview: originalText.substring(0, 80),
     });
 
+    const ALLOWED_MONITOR_BINARIES = new Set([
+      "python3",
+      "linux-text-monitor",
+      "windows-text-monitor.exe",
+      "macos-text-monitor",
+    ]);
+    if (!ALLOWED_MONITOR_BINARIES.has(path.basename(command))) {
+      debugLogger.debug("[TextEditMonitor] Unexpected monitor binary", { command });
+      this.currentOriginalText = null;
+      return;
+    }
+
     this.process = spawn(command, args, {
       stdio: ["pipe", "pipe", "pipe"],
+      shell: false,
       windowsHide: true,
     });
 

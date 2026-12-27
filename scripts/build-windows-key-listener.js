@@ -85,8 +85,8 @@ async function tryDownload() {
  * @returns {string} - Quoted path safe for shell use
  */
 function quotePath(p) {
-  // Use double quotes and escape any existing quotes
-  return `"${p.replace(/"/g, '\\"')}"`;
+  // Use double quotes and escape backslashes and existing quotes in one pass
+  return `"${p.replace(/[\\"]/g, "\\$&")}"`;
 }
 
 // Try to compile locally

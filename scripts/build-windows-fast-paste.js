@@ -115,7 +115,7 @@ async function tryDownload() {
  * @returns {string} - Quoted path safe for shell use
  */
 function quotePath(p) {
-  return `"${p.replace(/"/g, '\\"')}"`;
+  return `"${p.replace(/[\\"]/g, "\\$&")}"`;
 }
 
 function tryCompile() {
