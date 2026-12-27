@@ -61,8 +61,6 @@ function resolveAppChannel() {
   const rawChannel = (
     process.env.DHWANIFLOW_CHANNEL ||
     process.env.VITE_DHWANIFLOW_CHANNEL ||
-    process.env.OPENWHISPR_CHANNEL ||
-    process.env.VITE_OPENWHISPR_CHANNEL ||
     ""
   )
     .trim()
@@ -74,7 +72,6 @@ function resolveAppChannel() {
 }
 const APP_CHANNEL = resolveAppChannel();
 process.env.DHWANIFLOW_CHANNEL = APP_CHANNEL;
-process.env.OPENWHISPR_CHANNEL = APP_CHANNEL;
 function configureChannelUserDataPath() {
   if (process.env.NODE_ENV === "test" && process.env.DHWANIFLOW_TEST_USER_DATA_DIR) {
     app.setPath("userData", process.env.DHWANIFLOW_TEST_USER_DATA_DIR);

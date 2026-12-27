@@ -50,12 +50,6 @@ function redactString(str) {
   let result = str;
   for (const secret of configuredSecrets) result = result.split(secret).join("[REDACTED]");
 
-  // Stored environment API key
-  const envKey = process.env.GNANI_API_KEY;
-  if (envKey && typeof envKey === "string" && envKey.trim().length >= 8) {
-    result = result.split(envKey.trim()).join("[REDACTED]");
-  }
-
   // Token patterns
   for (const pattern of TOKEN_PATTERNS) {
     result = result.replace(pattern, (match) => {
@@ -190,7 +184,7 @@ class DebugLogger {
       return argLevel;
     }
 
-    const envLevel = normalizeLevel(process.env.OPENWHISPR_LOG_LEVEL || process.env.LOG_LEVEL);
+    const envLevel = normalizeLevel(process.env.DHWANIFLOW_LOG_LEVEL || process.env.LOG_LEVEL);
     if (envLevel) {
       return envLevel;
     }

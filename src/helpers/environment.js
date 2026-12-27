@@ -5,7 +5,7 @@ const { app } = require("electron");
 const debugLogger = require("./debugLogger");
 const { normalizeUiLanguage } = require("./i18nMain");
 const secretCrypto = require("./secretCrypto");
-const SECRET_KEYS = ["GNANI_API_KEY"];
+const SECRET_KEYS = [];
 
 const SECRET_KEY_SET = new Set(SECRET_KEYS);
 
@@ -62,8 +62,6 @@ class EnvironmentManager {
   // both no-ops on fresh installs, so neither path triggers Keychain until
   // the user actually saves their first secret.
   async init() {
-    if (process.env.GNANI_API_KEY)
-      await this._saveSecretKey("GNANI_API_KEY", process.env.GNANI_API_KEY);
     if (!fs.existsSync(this._getMigrationSentinelPath())) {
       await this._migrateToSecureStorage();
     }
@@ -191,7 +189,7 @@ class EnvironmentManager {
   async _writeEnvFile(envPath) {
     let envContent = "# DhwaniFlow preferences\n";
     for (const key of PERSISTED_KEYS) {
-      if (key === "GNANI_API_KEY" || SECRET_KEY_SET.has(key)) continue;
+      if (SECRET_KEY_SET.has(key)) continue;
       if (process.env[key]) {
         envContent += `${key}=${process.env[key]}\n`;
       }
@@ -344,9 +342,9 @@ class EnvironmentManager {
 
         const lines = content.split("\n");
         const logLevelIndex = lines.findIndex((line) =>
-          line.trim().startsWith("OPENWHISPR_LOG_LEVEL=")
+          line.trim().startsWith("DHWANIFLOW_LOG_LEVEL=")
         );
-        const logLevelLine = `OPENWHISPR_LOG_LEVEL=${logLevel}`;
+        const logLevelLine = `DHWANIFLOW_LOG_LEVEL=${logLevel}`;
         if (logLevelIndex !== -1) {
           lines[logLevelIndex] = logLevelLine;
         } else {
@@ -357,7 +355,7 @@ class EnvironmentManager {
         const tmpPath = `${envPath}.tmp`;
         await fsPromises.writeFile(tmpPath, lines.join("\n"), "utf8");
         await fsPromises.rename(tmpPath, envPath);
-        process.env.OPENWHISPR_LOG_LEVEL = logLevel;
+        process.env.DHWANIFLOW_LOG_LEVEL = logLevel;
       });
     return envWriteQueue;
   }
@@ -403,13 +401,6 @@ class EnvironmentManager {
     await fsPromises.rename(tmpPath, envPath);
   }
 
-  getGnaniApiKey() {
-    return this._getKey("GNANI_API_KEY");
-  }
-
-  async saveGnaniApiKey(key) {
-    return await this._saveKey("GNANI_API_KEY", key);
-  }
 }
 
 module.exports = EnvironmentManager;
