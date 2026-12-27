@@ -117,41 +117,48 @@ test("F35: Synchronous helper spawn exception containment and clipboard restore"
   const handler = handlers.get("paste-text");
   assert.ok(handler, "paste-text handler must be registered");
 
-  await t.test(
-    "helper spawn throwing synchronously inside timer settles and returns plain serialisable result",
-    async () => {
-      fakeClipboardText = "important user clipboard data";
+  const origPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  try {
+    await t.test(
+      "helper spawn throwing synchronously inside timer settles and returns plain serialisable result",
+      async () => {
+        fakeClipboardText = "important user clipboard data";
 
-      const validEvent = require("./harness/ipc-environment").makeTrustedEvent(electronStub);
+        const validEvent = require("./harness/ipc-environment").makeTrustedEvent(electronStub);
 
-      // Call paste-text which triggers delayed fast-paste spawn throwing synchronously
-      const result = await handler(validEvent, "transcribed speech to paste", {
-        restoreClipboard: true,
-      });
+        // Call paste-text which triggers delayed fast-paste spawn throwing synchronously
+        const result = await handler(validEvent, "transcribed speech to paste", {
+          restoreClipboard: true,
+        });
 
-      // Must settle cleanly without hanging
-      assert.ok(result, "Paste handler must settle with a result");
-      assert.equal(result.success, false, "Must report success: false when helper fails");
-      assert.equal(result.ok, false, "Must report ok: false");
-      assert.equal(result.pasted, false, "Must report pasted: false");
-      assert.equal(result.error, "Text could not be pasted");
+        // Must settle cleanly without hanging
+        assert.ok(result, "Paste handler must settle with a result");
+        assert.equal(result.success, false, "Must report success: false when helper fails");
+        assert.equal(result.ok, false, "Must report ok: false");
+        assert.equal(result.pasted, false, "Must report pasted: false");
+        assert.equal(result.error, "Text could not be pasted");
 
-      // Must be a plain serialisable result (structured clone safe)
-      assert.doesNotThrow(() => {
-        const serialized = v8.serialize(result);
-        const deserialized = v8.deserialize(serialized);
-        assert.equal(deserialized.success, false);
-        assert.equal(deserialized.pasted, false);
-      }, "Result must be structured-clone safe");
+        // Must be a plain serialisable result (structured clone safe)
+        assert.doesNotThrow(() => {
+          const serialized = v8.serialize(result);
+          const deserialized = v8.deserialize(serialized);
+          assert.equal(deserialized.success, false);
+          assert.equal(deserialized.pasted, false);
+        }, "Result must be structured-clone safe");
 
-      // Verify original clipboard content was safely restored
-      assert.equal(
-        fakeClipboardText,
-        "important user clipboard data",
-        "Original clipboard content must be restored after helper spawn failure"
-      );
+        // Verify original clipboard content was safely restored
+        assert.equal(
+          fakeClipboardText,
+          "important user clipboard data",
+          "Original clipboard content must be restored after helper spawn failure"
+        );
+      }
+    );
+  } finally {
+    if (origPlatform) {
+      Object.defineProperty(process, "platform", origPlatform);
     }
-  );
-
-  Module._load = originalLoad;
+    Module._load = originalLoad;
+  }
 });
