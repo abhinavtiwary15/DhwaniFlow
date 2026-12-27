@@ -70,8 +70,7 @@
     "!**/node_modules/**/*.map",
     "!**/node_modules/**/CHANGELOG*",
     "!**/node_modules/**/.github/**",
-    "LICENSE",
-    "THIRD_PARTY_NOTICES.md"
+    "LICENSE"
   ],
   "asarUnpack": ["**/node_modules/better-sqlite3/**/*", "**/node_modules/@napi-rs/keyring/**/*"],
   "extraResources": [
@@ -96,10 +95,6 @@
     {
       "from": "LICENSE",
       "to": "LICENSE.dhwaniflow"
-    },
-    {
-      "from": "THIRD_PARTY_NOTICES.md",
-      "to": "third-party-notices.md"
     }
   ],
   "win": {
