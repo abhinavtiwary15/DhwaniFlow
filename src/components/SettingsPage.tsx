@@ -55,6 +55,30 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     message?: string;
     error?: string;
   } | null>(null);
+  const [vlmDiscovery, setVlmDiscovery] = useState<{
+    ollama?: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
+    lmstudio?: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
+  } | null>(null);
+  const [discoveringVlm, setDiscoveringVlm] = useState(false);
+
+  const handleDiscoverVlm = async () => {
+    setDiscoveringVlm(true);
+    try {
+      const res = await window.electronAPI?.agentDiscoverModels?.();
+      if (res) {
+        setVlmDiscovery(res);
+        if (!settings.vlmModel) {
+          const autoModel =
+            res.ollama?.visionModels?.[0] ||
+            res.lmstudio?.visionModels?.[0] ||
+            res.ollama?.models?.[0] ||
+            res.lmstudio?.models?.[0];
+          if (autoModel) settings.setVlmModel(autoModel);
+        }
+      }
+    } catch {}
+    setDiscoveringVlm(false);
+  };
 
   const refreshSttState = async () => {
     try {
@@ -509,6 +533,99 @@ export default function SettingsPage({ section }: SettingsPageProps) {
                 <option value="ml">Malayalam (ml)</option>
                 <option value="ur">Urdu (ur)</option>
               </select>
+            </SettingsRow>
+          </SettingsSection>
+
+          <SettingsSection title={t("settings.agent.title", "Skydive Local AI Agent (Ollama / LM Studio)")}>
+            <div className="space-y-3 py-1">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-foreground">Local Vision Runtime</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Auto-detect local Ollama (11434) or LM Studio (1234) vision models for screen control.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleDiscoverVlm()}
+                  disabled={discoveringVlm}
+                  className="h-7 text-xs"
+                >
+                  {discoveringVlm ? "Detecting..." : "Detect Local Models"}
+                </Button>
+              </div>
+
+              {vlmDiscovery && (
+                <div className="rounded-lg border border-border/60 bg-card/40 p-2.5 text-[11px] space-y-1">
+                  <div>
+                    Ollama ({vlmDiscovery.ollama?.endpoint}):{" "}
+                    <span className={vlmDiscovery.ollama?.running ? "text-emerald-400" : "text-muted-foreground"}>
+                      {vlmDiscovery.ollama?.running
+                        ? `Running (${vlmDiscovery.ollama.visionModels.length} vision / ${vlmDiscovery.ollama.models.length} total)`
+                        : "Not detected"}
+                    </span>
+                  </div>
+                  <div>
+                    LM Studio ({vlmDiscovery.lmstudio?.endpoint}):{" "}
+                    <span className={vlmDiscovery.lmstudio?.running ? "text-emerald-400" : "text-muted-foreground"}>
+                      {vlmDiscovery.lmstudio?.running
+                        ? `Running (${vlmDiscovery.lmstudio.visionModels.length} vision / ${vlmDiscovery.lmstudio.models.length} total)`
+                        : "Not detected"}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <SettingsRow
+              label={t("settings.agent.mode", "Agent Control Mode")}
+              description={t(
+                "settings.agent.modeDesc",
+                "Tutor mode highlights suggested actions without clicking; Active mode executes mouse/keyboard actions."
+              )}
+            >
+              <select
+                value={settings.agentMode || "tutor"}
+                onChange={(e) => settings.setAgentMode(e.target.value as "tutor" | "active")}
+                className="text-xs rounded border border-border bg-background p-1.5 text-foreground"
+              >
+                <option value="tutor">Read-Only Tutor (Safe Default)</option>
+                <option value="active">Active Desktop Control</option>
+              </select>
+            </SettingsRow>
+
+            <SettingsRow
+              label={t("settings.agent.provider", "Local Runtime")}
+              description={t("settings.agent.providerDesc", "OpenAI-compatible loopback VLM backend.")}
+            >
+              <select
+                value={settings.vlmProvider || "ollama"}
+                onChange={(e) => {
+                  const next = e.target.value as "ollama" | "lmstudio" | "custom";
+                  settings.setVlmProvider(next);
+                  if (next === "ollama") settings.setVlmEndpoint("http://127.0.0.1:11434");
+                  else if (next === "lmstudio") settings.setVlmEndpoint("http://127.0.0.1:1234");
+                }}
+                className="text-xs rounded border border-border bg-background p-1.5 text-foreground"
+              >
+                <option value="ollama">Ollama (127.0.0.1:11434)</option>
+                <option value="lmstudio">LM Studio (127.0.0.1:1234)</option>
+                <option value="custom">Custom Local Endpoint</option>
+              </select>
+            </SettingsRow>
+
+            <SettingsRow
+              label={t("settings.agent.model", "Vision Model Name")}
+              description={t("settings.agent.modelDesc", "e.g. qwen2.5vl:7b, ui-tars, llama3.2-vision")}
+            >
+              <input
+                type="text"
+                value={settings.vlmModel || ""}
+                onChange={(e) => settings.setVlmModel(e.target.value)}
+                placeholder="qwen2.5vl:7b"
+                className="w-48 rounded border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+              />
             </SettingsRow>
           </SettingsSection>
         </div>

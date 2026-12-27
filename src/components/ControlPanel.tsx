@@ -33,8 +33,49 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showDiscarded, setShowDiscarded] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [agentGoal, setAgentGoal] = useState("");
+  const [agentStatus, setAgentStatus] = useState<{
+    status?: string;
+    message?: string;
+    summary?: string;
+    error?: string;
+    step?: number;
+  } | null>(null);
+  const [agentRunning, setAgentRunning] = useState(false);
 
   const hotkey = useHotkey();
+
+  useEffect(() => {
+    const dispose = window.electronAPI?.onAgentStepUpdate?.((payload) => {
+      setAgentStatus(payload);
+      if (["done", "failed", "cancelled", "blocked", "tutor_suggestion"].includes(payload?.status)) {
+        setAgentRunning(false);
+      }
+    });
+    return () => dispose?.();
+  }, []);
+
+  const handleRunAgent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!agentGoal.trim() || agentRunning) return;
+    setAgentRunning(true);
+    setAgentStatus({ status: "starting", message: "Starting Skydive agent..." });
+    try {
+      const res = await window.electronAPI?.agentRun?.(agentGoal.trim());
+      if (res) {
+        setAgentStatus({
+          status: res.status,
+          summary: res.summary,
+          error: res.error || res.reason,
+          step: res.steps,
+        });
+      }
+    } catch (err: any) {
+      setAgentStatus({ status: "failed", error: err?.message || "Agent failed" });
+    } finally {
+      setAgentRunning(false);
+    }
+  };
 
   useEffect(() => {
     setIsLoading(true);
@@ -118,7 +159,65 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
 
         <main className="flex-1 overflow-y-auto">
           {activeTab === "home" && (
-            <HistoryView
+            <>
+              <div className="px-6 pt-4 pb-2">
+                <form
+                  onSubmit={(e) => void handleRunAgent(e)}
+                  className="flex items-center gap-2 rounded-xl border border-border/70 bg-card/50 p-2"
+                >
+                  <input
+                    type="text"
+                    value={agentGoal}
+                    onChange={(e) => setAgentGoal(e.target.value)}
+                    placeholder="Ask Skydive Agent to do something on screen (local VLM + UIA)..."
+                    className="flex-1 bg-transparent px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                  />
+                  {agentRunning ? (
+                    <button
+                      type="button"
+                      onClick={() => void window.electronAPI?.agentCancel?.()}
+                      className="rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground"
+                    >
+                      Stop (Esc)
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={!agentGoal.trim()}
+                      className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                    >
+                      Run
+                    </button>
+                  )}
+                </form>
+                {agentStatus && (
+                  <div className="mt-2 flex items-center justify-between rounded-lg border border-border/50 bg-card/30 px-3 py-1.5 text-[11px] text-muted-foreground">
+                    <span>
+                      [{agentStatus.status}]{" "}
+                      {agentStatus.message || agentStatus.summary || agentStatus.error || ""}
+                    </span>
+                    {agentStatus.status === "confirm_required" && (
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void window.electronAPI?.agentConfirmStep?.(true)}
+                          className="rounded bg-primary px-2 py-0.5 text-[11px] text-primary-foreground"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void window.electronAPI?.agentConfirmStep?.(false)}
+                          className="rounded bg-muted px-2 py-0.5 text-[11px] text-foreground"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              <HistoryView
               history={history}
               isLoading={isLoading}
               hotkey={hotkey.hotkey || "Control+Space"}
@@ -126,9 +225,10 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
               deleteTranscription={deleteTranscription}
               clearAllTranscriptions={clearAllTranscriptions}
               onOpenSettings={openSettings}
-              showDiscarded={showDiscarded}
-              onToggleDiscarded={() => setShowDiscarded(!showDiscarded)}
-            />
+                showDiscarded={showDiscarded}
+                onToggleDiscarded={() => setShowDiscarded(!showDiscarded)}
+              />
+            </>
           )}
 
           {activeTab === "dictionary" && (
