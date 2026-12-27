@@ -1,0 +1,72 @@
+const { validateSender } = require("../ipc-security");
+const { discoverLocalRuntimes } = require("./model-discovery");
+const { SkydiveAgentLoop } = require("./agent-loop");
+
+function registerAgentIpc({
+  ipcMain = require("electron").ipcMain,
+  databaseManager,
+  windowManager,
+  clipboardManager,
+} = {}) {
+  const agentLoop = new SkydiveAgentLoop({ clipboardManager });
+
+  ipcMain.handle("agent:discover-models", async (event) => {
+    validateSender(event);
+    const endpoint = databaseManager?.getSetting?.("vlmEndpoint");
+    return discoverLocalRuntimes({
+      ollamaUrl: endpoint && endpoint.includes("11434") ? endpoint : undefined,
+      lmStudioUrl: endpoint && endpoint.includes("1234") ? endpoint : undefined,
+    });
+  });
+
+  ipcMain.handle("agent:run", async (event, goal) => {
+    validateSender(event);
+    if (typeof goal !== "string" || !goal.trim() || goal.length > 2000) {
+      throw new Error("Invalid agent goal");
+    }
+    const agentMode = databaseManager?.getSetting?.("agentMode") || "tutor";
+    const vlmEndpoint = databaseManager?.getSetting?.("vlmEndpoint") || "http://127.0.0.1:11434";
+    const vlmModel = databaseManager?.getSetting?.("vlmModel") || "";
+
+    return agentLoop.run({
+      goal: goal.trim(),
+      agentMode,
+      vlmEndpoint,
+      vlmModel,
+      onUpdate: (payload) => {
+        if (windowManager && typeof windowManager.sendToControlPanel === "function") {
+          windowManager.sendToControlPanel("agent-step-update", payload);
+        }
+        if (windowManager?.mainWindow && !windowManager.mainWindow.isDestroyed?.()) {
+          windowManager.mainWindow.webContents.send("agent-step-update", payload);
+        }
+      },
+    });
+  });
+
+  ipcMain.handle("agent:cancel", async (event) => {
+    validateSender(event);
+    return { cancelled: agentLoop.cancel() };
+  });
+
+  ipcMain.handle("agent:confirm-step", async (event, approved) => {
+    validateSender(event);
+    return { ok: agentLoop.confirmStep(Boolean(approved)) };
+  });
+
+  ipcMain.handle("agent:get-status", async (event) => {
+    validateSender(event);
+    return {
+      running: agentLoop.isRunning(),
+      agentMode: databaseManager?.getSetting?.("agentMode") || "tutor",
+      vlmProvider: databaseManager?.getSetting?.("vlmProvider") || "ollama",
+      vlmModel: databaseManager?.getSetting?.("vlmModel") || "",
+    };
+  });
+
+  return agentLoop;
+}
+
+module.exports = {
+  registerAgentIpc,
+};

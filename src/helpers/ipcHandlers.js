@@ -17,6 +17,7 @@ const {
 } = require("./settings-schema");
 const { broadcastToWindows } = require("./windowBroadcast");
 const { registerSttIpc, handleCancel } = require("./stt/stt-ipc");
+const { registerAgentIpc } = require("./agent/agent-ipc");
 const { commandHandler } = require("./commands/handler");
 const { getCommandKeyterms } = require("./commands");
 const debugLogger = require("./debugLogger");
@@ -393,6 +394,12 @@ class IPCHandlers {
       ipcMain,
       databaseManager: db,
       windowManager: wm,
+    });
+    registerAgentIpc({
+      ipcMain,
+      databaseManager: db,
+      windowManager: wm,
+      clipboardManager: this.clipboardManager,
     });
     const logHandler = (_event, entry) => {
       if (

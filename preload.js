@@ -237,6 +237,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
     "stt-model-progress",
     (callback) => (_event, payload) => callback(payload)
   ),
+  // Skydive Computer-Use Agent
+  agentDiscoverModels: () => ipcRenderer.invoke("agent:discover-models"),
+  agentRun: (goal) => ipcRenderer.invoke("agent:run", goal),
+  agentCancel: () => ipcRenderer.invoke("agent:cancel"),
+  agentConfirmStep: (approved) => ipcRenderer.invoke("agent:confirm-step", approved),
+  agentGetStatus: () => ipcRenderer.invoke("agent:get-status"),
+  onAgentStepUpdate: registerListener(
+    "agent-step-update",
+    (callback) => (_event, payload) => callback(payload)
+  ),
   // Logging & Platform
   getLogLevel: () => ipcRenderer.invoke("get-log-level"),
   log: (entry) => ipcRenderer.invoke("app-log", entry),

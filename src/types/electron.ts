@@ -402,6 +402,29 @@ declare global {
         }) => void
       ) => () => void;
 
+      // Skydive Computer-Use Agent
+      agentDiscoverModels?: () => Promise<{
+        ollama: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
+        lmstudio: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
+      }>;
+      agentRun?: (goal: string) => Promise<{
+        status: string;
+        summary?: string;
+        reason?: string;
+        error?: string;
+        steps?: number;
+        action?: any;
+      }>;
+      agentCancel?: () => Promise<{ cancelled: boolean }>;
+      agentConfirmStep?: (approved: boolean) => Promise<{ ok: boolean }>;
+      agentGetStatus?: () => Promise<{
+        running: boolean;
+        agentMode: "tutor" | "active";
+        vlmProvider: string;
+        vlmModel: string;
+      }>;
+      onAgentStepUpdate?: (callback: (payload: any) => void) => () => void;
+
       // Logging
       getLogLevel?: () => Promise<string>;
       log?: (entry: {
