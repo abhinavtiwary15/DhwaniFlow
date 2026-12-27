@@ -55,10 +55,7 @@ async function handleTranscribe(event, audioBuffer, options = {}, databaseManage
     throw invalid("Audio buffer size out of bounds");
   }
 
-  const headerValidation = validateWavHeader(wav);
-  if (!headerValidation.valid) {
-    throw invalid(headerValidation.error || "Invalid WAV audio");
-  }
+  validateWavHeader(wav);
 
   let dictionaryWords = [];
   if (databaseManager && typeof databaseManager.getDictionary === "function") {
@@ -79,9 +76,7 @@ async function handleTranscribe(event, audioBuffer, options = {}, databaseManage
     customKeyterms = options.keyterms;
   }
 
-  const keyterms = buildKeyterms({
-    dictionaryWords,
-    customTerms: customKeyterms,
+  const keyterms = buildKeyterms([dictionaryWords, customKeyterms], {
     maxTerms: 100,
     maxChars: 512,
   });

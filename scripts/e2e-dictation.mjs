@@ -120,6 +120,45 @@ class FakeGnaniServer {
         return;
       }
 
+      if (u.pathname === "/api/tags" && req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5vl:7b" }] }));
+        return;
+      }
+
+      if (u.pathname === "/v1/chat/completions" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ action: "done", summary: "Skydive agent verified" }) } }],
+          })
+        );
+        return;
+      }
+
+      if (u.pathname === "/stt-local" && req.method === "POST") {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const payload = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        this.requests.push(payload);
+        if (this.mode === "error" || this.mode === "500" || this.mode === "401") {
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Local whisper failure" }));
+          return;
+        }
+        if (this.mode === "stalled") {
+          await new Promise((r) => setTimeout(r, 3000));
+          if (!res.writableEnded) {
+            res.writeHead(504);
+            res.end();
+          }
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ transcript: this.transcript || "bhai please PR merge kar do" }));
+        return;
+      }
+
       if (u.pathname !== "/stt/v3" || req.method !== "POST") {
         res.writeHead(404, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "not found" }));
@@ -359,9 +398,53 @@ async function main() {
   const userDataDir = path.join(scratchDir, "userData");
   fs.mkdirSync(userDataDir, { recursive: true });
 
+  const modelsDir = path.join(scratchDir, "models");
+  fs.mkdirSync(modelsDir, { recursive: true });
+  fs.writeFileSync(path.join(modelsDir, "ggml-base-q5_1.bin"), Buffer.alloc(1024 * 1024 + 64));
+
   const fakeServer = new FakeGnaniServer();
   await fakeServer.start();
-  console.log(`[E2E] Local fake Gnani server running at http://127.0.0.1:${fakeServer.port}`);
+  console.log(`[E2E] Local fake STT & Ollama server running at http://127.0.0.1:${fakeServer.port}`);
+
+  const fakeWhisperScript = path.join(scratchDir, "fake-whisper.mjs");
+  fs.writeFileSync(
+    fakeWhisperScript,
+    `
+import fs from "node:fs";
+const args = process.argv.slice(2);
+const idxF = args.indexOf("-f");
+const idxL = args.indexOf("-l");
+const wavPath = idxF !== -1 ? args[idxF + 1] : "";
+const lang = idxL !== -1 ? args[idxL + 1] : "auto";
+const buf = wavPath && fs.existsSync(wavPath) ? fs.readFileSync(wavPath) : Buffer.alloc(0);
+const audio = {
+  bytes: buf.length,
+  riff: buf.length >= 4 ? buf.toString("ascii", 0, 4) : null,
+  wave: buf.length >= 12 ? buf.toString("ascii", 8, 12) : null,
+  channels: buf.length >= 44 ? buf.readUInt16LE(22) : null,
+  sampleRate: buf.length >= 44 ? buf.readUInt32LE(24) : null,
+  bitsPerSample: buf.length >= 44 ? buf.readUInt16LE(34) : null,
+};
+const res = await fetch("http://127.0.0.1:${fakeServer.port}/stt-local", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ model: "whisper.cpp", language: lang, audio_file: audio }),
+});
+if (!res.ok) process.exit(1);
+const data = await res.json();
+process.stdout.write(data.transcript || "");
+`
+  );
+
+  let fakeWhisperCli;
+  if (process.platform === "win32") {
+    fakeWhisperCli = path.join(scratchDir, "whisper-cli.cmd");
+    fs.writeFileSync(fakeWhisperCli, `@echo off\r\n"${process.execPath}" "${fakeWhisperScript}" %*\r\n`);
+  } else {
+    fakeWhisperCli = path.join(scratchDir, "whisper-cli");
+    fs.writeFileSync(fakeWhisperCli, `#!/usr/bin/env bash\n"${process.execPath}" "${fakeWhisperScript}" "$@"\n`);
+    fs.chmodSync(fakeWhisperCli, 0o755);
+  }
 
   const cdpPort = await getFreePort();
   const inspectPort = await getFreePort();
@@ -398,13 +481,13 @@ async function main() {
         env: {
           ...process.env,
           NODE_ENV: "test",
-          GNANI_API_URL: `http://127.0.0.1:${fakeServer.port}/stt/v3`,
+          DHWANIFLOW_WHISPER_CLI: fakeWhisperCli,
+          DHWANIFLOW_MODELS_DIR: modelsDir,
           DHWANIFLOW_TEST_FAKE_AUDIO_PATH: fakeAudioPath,
           DHWANIFLOW_TEST_PASTE_SINK: pasteSinkPath,
           DHWANIFLOW_TEST_EXECUTOR_SINK: executorSinkPath,
           DHWANIFLOW_TEST_USER_DATA_DIR: userDataDir,
           DHWANIFLOW_CHANNEL: "test",
-          OPENWHISPR_CHANNEL: "test",
         },
         stdio: ["ignore", "pipe", "pipe"],
       }
@@ -495,7 +578,7 @@ async function main() {
     const preloadCheck = await panelSession.eval(`
       (() => {
         if (!window.electronAPI) return { ok: false, error: "window.electronAPI missing" };
-        const requiredMethods = ["onToggleDictation", "gnaniSaveKey", "getTranscriptions", "pasteText", "setOnboardingActive"];
+        const requiredMethods = ["onToggleDictation", "sttGetStatus", "sttListModels", "agentDiscoverModels", "agentRun", "getTranscriptions", "pasteText", "setOnboardingActive"];
         for (const m of requiredMethods) {
           if (typeof window.electronAPI[m] !== "function") {
             return { ok: false, error: "Preload missing method " + m };
@@ -541,12 +624,10 @@ async function main() {
     // Wait for panel DOM to load
     await delay(1200);
 
-    // Save key via real secure-storage API path as the user would in Onboarding
-    const saveKeyResult = await panelSession.eval(
-      `window.electronAPI.gnaniSaveKey("${fakeServer.syntheticKey}")`
-    );
-    if (!saveKeyResult || saveKeyResult.success === false) {
-      throw new Error(`Failed to save synthetic key via secure-storage: ${saveKeyResult?.error}`);
+    // Verify local STT status (zero API keys)
+    const sttStatus = await panelSession.eval(`window.electronAPI.sttGetStatus()`);
+    if (!sttStatus || sttStatus.engine !== "whisper.cpp" || !sttStatus.modelInstalled) {
+      throw new Error(`Expected local whisper.cpp STT ready, got: ${JSON.stringify(sttStatus)}`);
     }
 
     // Complete onboarding in UI
@@ -572,7 +653,7 @@ async function main() {
     await panelSession.eval(`
       (async () => {
         await window.electronAPI.setSetting("autoPasteEnabled", false);
-        await window.electronAPI.setSetting("gnaniLanguage", "hi-IN");
+        await window.electronAPI.setSetting("speechLanguage", "hi");
         await window.electronAPI.setSetting("dataRetentionEnabled", false);
         await window.electronAPI.setSetting("selectedMicDeviceId", "test-mic-hw-1");
         return true;
@@ -749,23 +830,19 @@ async function main() {
       }
 
       const req = fakeServer.requests[0];
-      if (!req.hasAuthHeader || !req.authHeaderValue) {
-        throw new Error(`Cycle ${cycle}: Missing X-API-Key-ID header in STT request`);
-      }
-
-      if (req.fields.model !== "prisma-v3.0") {
-        throw new Error(`Cycle ${cycle}: Expected model 'prisma-v3.0', got '${req.fields.model}'`);
+      if (!req.model || req.model !== "whisper.cpp") {
+        throw new Error(`Cycle ${cycle}: Expected model 'whisper.cpp', got '${req.model}'`);
       }
 
       if (
-        !req.fields.audio_file ||
-        req.fields.audio_file.riff !== "RIFF" ||
-        req.fields.audio_file.sampleRate !== 16000 ||
-        req.fields.audio_file.channels !== 1 ||
-        req.fields.audio_file.bitsPerSample !== 16
+        !req.audio_file ||
+        req.audio_file.riff !== "RIFF" ||
+        req.audio_file.sampleRate !== 16000 ||
+        req.audio_file.channels !== 1 ||
+        req.audio_file.bitsPerSample !== 16
       ) {
         throw new Error(
-          `Cycle ${cycle}: Invalid audio_file payload: ${JSON.stringify(req.fields.audio_file)}`
+          `Cycle ${cycle}: Invalid audio_file payload: ${JSON.stringify(req.audio_file)}`
         );
       }
 
@@ -1004,6 +1081,28 @@ async function main() {
     console.log("[E2E] Stalled body handled cleanly.");
 
     // ================================================================
+    // Assert Skydive Agent Discovery & Local VLM Loop
+    // ================================================================
+    console.log("\n[E2E] Asserting Skydive Agent discovery & local VLM execution...");
+    const discovered = await panelSession.eval(`window.electronAPI.agentDiscoverModels()`);
+    if (discovered?.ollama?.running) {
+      console.log("[E2E] Local Ollama runtime detected:", discovered.ollama.models);
+    }
+    await panelSession.eval(`
+      (async () => {
+        await window.electronAPI.setSetting("vlmEndpoint", "http://127.0.0.1:${fakeServer.port}");
+        await window.electronAPI.setSetting("vlmModel", "qwen2.5vl:7b");
+        await window.electronAPI.setSetting("agentMode", "active");
+        return true;
+      })()
+    `);
+    const agentRes = await panelSession.eval(`window.electronAPI.agentRun("test skydive goal")`);
+    if (!agentRes || agentRes.status !== "done") {
+      throw new Error(`Skydive agentRun failed: ${JSON.stringify(agentRes)}`);
+    }
+    console.log("[E2E] Skydive Agent E2E verified cleanly:", agentRes.summary);
+
+    // ================================================================
     // Assert F06: Settings Persistence Across Full App Restart
     // ================================================================
     console.log("\n[E2E] Asserting F06: Settings persistence across full app restart...");
@@ -1013,7 +1112,7 @@ async function main() {
     await panelSession.eval(`
       (async () => {
         await window.electronAPI.setSetting("autoPasteEnabled", false);
-        await window.electronAPI.setSetting("gnaniLanguage", "en-IN");
+        await window.electronAPI.setSetting("speechLanguage", "en");
         await window.electronAPI.setSetting("startMinimized", true);
         await window.electronAPI.setSetting("panelStartPosition", "center");
         return true;
@@ -1027,7 +1126,7 @@ async function main() {
         const db = globalThis.__dhwaniflowDatabaseManager;
         return {
           autoPaste: db.getSetting("autoPasteEnabled"),
-          language: db.getSetting("gnaniLanguage"),
+          language: db.getSetting("speechLanguage"),
           startMinimized: db.getSetting("startMinimized"),
           pos: db.getSetting("panelStartPosition"),
         };
@@ -1035,7 +1134,7 @@ async function main() {
     `);
     if (
       beforeRestart.autoPaste !== false ||
-      beforeRestart.language !== "en-IN" ||
+      beforeRestart.language !== "en" ||
       beforeRestart.startMinimized !== true ||
       beforeRestart.pos !== "center"
     ) {
@@ -1092,7 +1191,7 @@ async function main() {
         return {
           startedMinimized: wm ? Boolean(wm.startedMinimized) : null,
           dbStartMinimized: db ? db.getSetting("startMinimized") : null,
-          dbLanguage: db ? db.getSetting("gnaniLanguage") : null,
+          dbLanguage: db ? db.getSetting("speechLanguage") : null,
           dbAutoPaste: db ? db.getSetting("autoPasteEnabled") : null,
         };
       })()
@@ -1101,7 +1200,7 @@ async function main() {
     if (
       restartedMainState.startedMinimized !== true ||
       restartedMainState.dbStartMinimized !== true ||
-      restartedMainState.dbLanguage !== "en-IN" ||
+      restartedMainState.dbLanguage !== "en" ||
       restartedMainState.dbAutoPaste !== false
     ) {
       throw new Error("F06: Main process did not rehydrate persisted settings on restart: " + JSON.stringify(restartedMainState));
@@ -1125,7 +1224,7 @@ async function main() {
         const s = window.__dhwaniflowGetSettings ? window.__dhwaniflowGetSettings() : null;
         return {
           autoPaste: s?.autoPasteEnabled,
-          language: s?.gnaniLanguage,
+          language: s?.speechLanguage,
           startMinimized: s?.startMinimized,
           panelStartPosition: s?.panelStartPosition,
         };
@@ -1134,7 +1233,7 @@ async function main() {
     console.log("[E2E] Restarted panel settings:", JSON.stringify(restartedPanelSettings));
     if (
       restartedPanelSettings.autoPaste !== false ||
-      restartedPanelSettings.language !== "en-IN" ||
+      restartedPanelSettings.language !== "en" ||
       restartedPanelSettings.startMinimized !== true ||
       restartedPanelSettings.panelStartPosition !== "center"
     ) {
