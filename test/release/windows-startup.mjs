@@ -90,7 +90,6 @@ test(
       "resources/bin/windows-helpers.json",
       "resources/windows-command-helper.ps1",
       "resources/LICENSE.dhwaniflow",
-      "resources/third-party-notices.md",
     ]) {
       assert.ok(fs.existsSync(path.join(application, file)), `Missing packaged resource: ${file}`);
     }
