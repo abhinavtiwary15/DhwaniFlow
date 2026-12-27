@@ -221,32 +221,33 @@ async function runWhisperOnChunk({
       }
 
       try {
-        const ALLOWED_WHISPER_BINARIES = new Set([
-          "whisper-cli",
-          "whisper-cli.exe",
-          "whisper-cli.cmd",
-          "whisper-cli.bat",
-        ]);
+        const STATIC_SPAWN_TARGET = {
+          "whisper-cli": "./whisper-cli",
+          "whisper-cli.exe": ".\\whisper-cli.exe",
+        };
         const binName = path.basename(binaryPath).toLowerCase();
-        if (!ALLOWED_WHISPER_BINARIES.has(binName)) {
+        const binDir = path.dirname(binaryPath);
+        if (
+          process.platform === "win32" &&
+          isUnpackagedDevOrTest() &&
+          (binName === "whisper-cli.cmd" || binName === "whisper-cli.bat")
+        ) {
+          child = spawn("cmd.exe", ["/c", binaryPath, ...args], {
+            windowsHide: true,
+            shell: false,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+        } else if (Object.prototype.hasOwnProperty.call(STATIC_SPAWN_TARGET, binName)) {
+          child = spawn(STATIC_SPAWN_TARGET[binName], args, {
+            cwd: binDir,
+            windowsHide: true,
+            shell: false,
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+        } else {
           finish(new SttError("Unsupported speech binary", "BINARY_SPAWN_ERROR"));
           return;
         }
-        const isTestBatch =
-          process.platform === "win32" &&
-          isUnpackagedDevOrTest() &&
-          (binName === "whisper-cli.cmd" || binName === "whisper-cli.bat");
-        child = isTestBatch
-          ? spawn("cmd.exe", ["/c", binaryPath, ...args], {
-              windowsHide: true,
-              shell: false,
-              stdio: ["ignore", "pipe", "pipe"],
-            })
-          : spawn(binaryPath, args, {
-              windowsHide: true,
-              shell: false,
-              stdio: ["ignore", "pipe", "pipe"],
-            });
       } catch (err) {
         finish(new SttError(`Failed to start whisper-cli: ${err.message}`, "BINARY_SPAWN_ERROR"));
         return;
