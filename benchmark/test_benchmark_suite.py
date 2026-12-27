@@ -575,9 +575,36 @@ class TestHintedHeldOutSplitAndCreditLog(unittest.TestCase):
 
     def test_offline_cache_check(self):
         from run_whisper import check_offline_cache
-        is_cached, path, size_gb = check_offline_cache("small")
-        self.assertTrue(is_cached)
-        self.assertEqual(size_gb, 0.5)
+        orig_hf_home = os.environ.get("HF_HOME")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.environ["HF_HOME"] = tmpdir
+            try:
+                is_cached_empty, _, size_gb = check_offline_cache("small")
+                self.assertFalse(is_cached_empty)
+                self.assertEqual(size_gb, 0.5)
+
+                snap_dir = (
+                    Path(tmpdir)
+                    / "hub"
+                    / "models--Systran--faster-whisper-small"
+                    / "snapshots"
+                    / "test-snap"
+                )
+                snap_dir.mkdir(parents=True, exist_ok=True)
+                model_bin = snap_dir / "model.bin"
+                with open(model_bin, "wb") as f:
+                    f.seek(10_000_001)
+                    f.write(b"\0")
+
+                is_cached, path, size_gb = check_offline_cache("small")
+                self.assertTrue(is_cached)
+                self.assertTrue(str(path).endswith("models--Systran--faster-whisper-small"))
+                self.assertEqual(size_gb, 0.5)
+            finally:
+                if orig_hf_home is None:
+                    os.environ.pop("HF_HOME", None)
+                else:
+                    os.environ["HF_HOME"] = orig_hf_home
 
     def test_symmetrical_aliases_and_normalization(self):
         # JIRA-422 alias GIRA-422
