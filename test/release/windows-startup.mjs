@@ -85,13 +85,22 @@ test(
     for (const file of [
       "DhwaniFlow.exe",
       "resources/app.asar",
+      "resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node",
       "resources/bin/windows-key-listener.exe",
       "resources/bin/windows-fast-paste.exe",
       "resources/bin/windows-helpers.json",
       "resources/windows-command-helper.ps1",
+      "resources/windows-uia-helper.ps1",
       "resources/LICENSE.dhwaniflow",
     ]) {
       assert.ok(fs.existsSync(path.join(application, file)), `Missing packaged resource: ${file}`);
+    }
+    for (const obsolete of [
+      "resources/bin/qdrant-win32-x64.exe",
+      "resources/bin/yt-dlp-win32-x64.exe",
+      "resources/bin/ow-onnxrt.dll",
+    ]) {
+      assert.ok(!fs.existsSync(path.join(application, obsolete)), `Obsolete sidecar packaged: ${obsolete}`);
     }
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dhwaniflow-release-test-"));
     const attemptedHosts = [];
