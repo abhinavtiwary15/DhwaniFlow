@@ -349,6 +349,7 @@ declare global {
       sttGetStatus?: () => Promise<{
         engine: string;
         binaryAvailable: boolean;
+        binaryInstallSupported?: boolean;
         modelInstalled: boolean;
         activeModelId: string | null;
         preferredModelId: string;
@@ -375,6 +376,13 @@ declare global {
         error?: string;
       }>;
       sttDeleteModel?: (modelId: string) => Promise<{ success: boolean; modelId: string }>;
+      sttInstallBinary?: () => Promise<{
+        success: boolean;
+        path?: string;
+        extractedCount?: number;
+        downloadedBytes?: number;
+        error?: string;
+      }>;
       onSttModelProgress?: (
         callback: (progress: {
           modelId: string;

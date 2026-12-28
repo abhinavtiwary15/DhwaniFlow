@@ -233,6 +233,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   sttListModels: () => ipcRenderer.invoke("stt:list-models"),
   sttDownloadModel: (modelId) => ipcRenderer.invoke("stt:download-model", modelId),
   sttDeleteModel: (modelId) => ipcRenderer.invoke("stt:delete-model", modelId),
+  sttInstallBinary: () => ipcRenderer.invoke("stt:install-binary"),
   onSttModelProgress: registerListener(
     "stt-model-progress",
     (callback) => (_event, payload) => callback(payload)
