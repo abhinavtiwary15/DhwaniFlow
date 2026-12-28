@@ -49,6 +49,7 @@ describe("stt-ipc handlers", () => {
     const status = await handleGetStatus(validEvent, { getSetting: () => "ggml-base-q5_1.bin" });
     assert.equal(status.engine, "whisper.cpp");
     assert.equal(status.preferredModelId, "ggml-base-q5_1.bin");
+    assert.equal(typeof status.binaryInstallSupported, "boolean");
     assert.equal("configured" in status, false);
   });
 
