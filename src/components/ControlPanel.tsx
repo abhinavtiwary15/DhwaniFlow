@@ -35,6 +35,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
   const [isLoading, setIsLoading] = useState(false);
   const [agentGoal, setAgentGoal] = useState("");
   const [agentStatus, setAgentStatus] = useState<{
+    runId?: string;
     status?: string;
     message?: string;
     summary?: string;
@@ -175,7 +176,11 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                   {agentRunning ? (
                     <button
                       type="button"
-                      onClick={() => void window.electronAPI?.agentCancel?.()}
+                      onClick={() =>
+                        void window.electronAPI?.agentCancel?.(
+                          agentStatus?.runId ? { runId: agentStatus.runId } : undefined
+                        )
+                      }
                       className="rounded-lg bg-destructive px-3 py-1.5 text-xs font-medium text-destructive-foreground"
                     >
                       Stop (Esc)
@@ -200,14 +205,24 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                       <div className="flex gap-1.5">
                         <button
                           type="button"
-                          onClick={() => void window.electronAPI?.agentConfirmStep?.(true)}
+                          onClick={() =>
+                            void window.electronAPI?.agentConfirmStep?.(true, {
+                              runId: agentStatus.runId,
+                              step: agentStatus.step,
+                            })
+                          }
                           className="rounded bg-primary px-2 py-0.5 text-[11px] text-primary-foreground"
                         >
                           Approve
                         </button>
                         <button
                           type="button"
-                          onClick={() => void window.electronAPI?.agentConfirmStep?.(false)}
+                          onClick={() =>
+                            void window.electronAPI?.agentConfirmStep?.(false, {
+                              runId: agentStatus.runId,
+                              step: agentStatus.step,
+                            })
+                          }
                           className="rounded bg-muted px-2 py-0.5 text-[11px] text-foreground"
                         >
                           Decline

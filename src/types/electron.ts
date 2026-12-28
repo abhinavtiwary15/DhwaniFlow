@@ -399,14 +399,18 @@ declare global {
       }>;
       agentRun?: (goal: string) => Promise<{
         status: string;
+        runId?: string;
         summary?: string;
         reason?: string;
         error?: string;
         steps?: number;
         action?: any;
       }>;
-      agentCancel?: () => Promise<{ cancelled: boolean }>;
-      agentConfirmStep?: (approved: boolean) => Promise<{ ok: boolean }>;
+      agentCancel?: (token?: { runId?: string }) => Promise<{ cancelled: boolean }>;
+      agentConfirmStep?: (
+        approved: boolean,
+        token?: { runId?: string; step?: number }
+      ) => Promise<{ ok: boolean }>;
       agentGetStatus?: () => Promise<{
         running: boolean;
         agentMode: "tutor" | "active";
