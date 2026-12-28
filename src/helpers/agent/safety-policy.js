@@ -13,7 +13,7 @@ function isDestructiveHotkey(keys = []) {
 }
 
 function evaluateActionSafety(action, observation, { agentMode = "tutor" } = {}) {
-  if (observation?.sensitiveContext) {
+  if (observation?.sensitiveContext || observation?.uiaUnavailable) {
     return {
       decision: "block",
       reason: "Sensitive window detected (password manager, lock screen, or UAC). Agent paused.",
@@ -22,6 +22,13 @@ function evaluateActionSafety(action, observation, { agentMode = "tutor" } = {})
 
   if (action.action === "done" || action.action === "fail" || action.action === "wait") {
     return { decision: "allow", reason: "Non-mutating control action" };
+  }
+
+  if (agentMode === "tutor") {
+    return {
+      decision: "tutor_highlight",
+      reason: "Read-only Tutor mode: highlighting suggested action without executing input.",
+    };
   }
 
   if (action.action === "click" && action.isPasswordTarget) {
@@ -38,10 +45,10 @@ function evaluateActionSafety(action, observation, { agentMode = "tutor" } = {})
     };
   }
 
-  if (agentMode === "tutor") {
+  if (action.action === "type" && action.pressEnter) {
     return {
-      decision: "tutor_highlight",
-      reason: "Read-only Tutor mode: highlighting suggested action without executing input.",
+      decision: "confirm",
+      reason: "Typing with automatic Enter submission requires confirmation.",
     };
   }
 
