@@ -241,8 +241,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // Skydive Computer-Use Agent
   agentDiscoverModels: () => ipcRenderer.invoke("agent:discover-models"),
   agentRun: (goal) => ipcRenderer.invoke("agent:run", goal),
-  agentCancel: () => ipcRenderer.invoke("agent:cancel"),
-  agentConfirmStep: (approved) => ipcRenderer.invoke("agent:confirm-step", approved),
+  agentCancel: (token) => ipcRenderer.invoke("agent:cancel", token),
+  agentConfirmStep: (approved, token) => ipcRenderer.invoke("agent:confirm-step", approved, token),
   agentGetStatus: () => ipcRenderer.invoke("agent:get-status"),
   onAgentStepUpdate: registerListener(
     "agent-step-update",

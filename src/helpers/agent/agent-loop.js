@@ -1,10 +1,12 @@
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { app, screen } = require("electron");
 const { observeScreen } = require("./screen-observer");
 const { planNextAction } = require("./vlm-client");
 const { evaluateActionSafety } = require("./safety-policy");
 const { parseCommand } = require("../commands");
+const { executeAction } = require("../commands/executor");
 const { commandHandler } = require("../commands/handler");
 
 function runHelperAction(action, param1 = "", param2 = "", signal) {
@@ -88,10 +90,19 @@ async function executeAgentAction(action, { clipboardManager, executeCommand } =
         return { success: false, error: "Clipboard paste manager unavailable" };
       }
       const pasteRes = await clipboardManager.pasteText(action.text);
-      if (action.pressEnter) {
-        await runHelperAction("press", "enter", "", signal);
+      if (pasteRes?.pasted !== true) {
+        return {
+          success: false,
+          error: pasteRes?.error || "Clipboard paste failed",
+        };
       }
-      return { success: Boolean(pasteRes?.pasted ?? true) };
+      if (action.pressEnter) {
+        const enterRes = await runHelperAction("press", "enter", "", signal);
+        if (!enterRes?.success) {
+          return enterRes;
+        }
+      }
+      return { success: true };
     }
     case "hotkey": {
       const joined = action.keys.join("+");
@@ -105,10 +116,11 @@ async function executeAgentAction(action, { clipboardManager, executeCommand } =
       return { success: false, error: `Unsupported hotkey combo: ${joined}` };
     }
     case "launch_app": {
+      const cmd = { commandId: "open_app", params: { appKey: action.appName } };
       if (typeof executeCommand === "function") {
-        return await executeCommand({ id: "open_app", params: { app: action.appName } });
+        return await executeCommand(cmd);
       }
-      return await commandHandler.executeMatched({ id: "open_app", params: { app: action.appName } });
+      return await executeAction(cmd, { clipboardManager, signal });
     }
     case "wait":
       await new Promise((r) => setTimeout(r, action.ms));
@@ -137,7 +149,13 @@ class SkydiveAgentLoop {
     return Boolean(this.activeRun);
   }
 
-  cancel(reason = "Cancelled by user") {
+  cancel(reason = "Cancelled by user", token) {
+    if (token !== undefined && token !== null) {
+      if (typeof token !== "object") return false;
+      if (token.runId !== undefined && (!this.activeRun || token.runId !== this.activeRun.runId)) {
+        return false;
+      }
+    }
     if (this.pendingConfirmation) {
       this.pendingConfirmation.resolve(false);
       this.pendingConfirmation = null;
@@ -149,16 +167,25 @@ class SkydiveAgentLoop {
     return false;
   }
 
-  confirmStep(approved) {
+  confirmStep(approved, token) {
     if (!this.pendingConfirmation) return false;
+    if (token !== undefined && token !== null) {
+      if (typeof token !== "object") return false;
+      if (token.runId !== undefined && token.runId !== this.pendingConfirmation.runId) {
+        return false;
+      }
+      if (token.step !== undefined && token.step !== this.pendingConfirmation.step) {
+        return false;
+      }
+    }
     this.pendingConfirmation.resolve(Boolean(approved));
     this.pendingConfirmation = null;
     return true;
   }
 
-  _waitForConfirmation() {
+  _waitForConfirmation(runId, step) {
     return new Promise((resolve) => {
-      this.pendingConfirmation = { resolve };
+      this.pendingConfirmation = { resolve, runId, step };
     });
   }
 
@@ -177,27 +204,51 @@ class SkydiveAgentLoop {
       return { status: "busy", error: "An agent run is already in progress." };
     }
 
+    const runId = crypto.randomUUID();
     const controller = new AbortController();
-    this.activeRun = { goal, controller, startedAt: Date.now() };
+    this.activeRun = { runId, goal, controller, startedAt: Date.now() };
     const history = [];
 
     const emit = (payload) => {
-      onUpdate?.({ goal, step: history.length, ...payload });
+      onUpdate?.({ runId, goal, step: history.length, ...payload });
     };
 
     try {
       // 1. Local Fast-Path (<50ms deterministic command tier, inspired by ZeroDrag/opensky)
       if (agentMode === "active") {
         const fastMatch = parseCommand(goal);
-        if (fastMatch?.matched && fastMatch.command && fastMatch.confidence >= 0.85) {
-          emit({ status: "fast_path", message: `Fast-path: ${fastMatch.command.id}` });
-          const fastRes = await commandHandler.executeMatched({
-            id: fastMatch.command.id,
-            params: fastMatch.params,
-          });
+        if (
+          !fastMatch?.unknown &&
+          !fastMatch?.blocked &&
+          fastMatch?.commandId &&
+          fastMatch.confidence >= 0.85
+        ) {
+          emit({ status: "fast_path", message: `Fast-path: ${fastMatch.commandId}` });
+          const cmd = { commandId: fastMatch.commandId, params: fastMatch.params || {} };
+          const fastRes =
+            typeof this.deps.executeCommand === "function"
+              ? await this.deps.executeCommand(cmd)
+              : await executeAction(cmd, {
+                  clipboardManager: this.deps.clipboardManager,
+                  signal: controller.signal,
+                });
+          if (typeof commandHandler?._remember === "function") {
+            commandHandler._remember({
+              text: goal,
+              commandId: fastMatch.commandId,
+              status: fastRes?.success ? "executed" : "failed",
+              error: fastRes?.error,
+            });
+          }
           if (fastRes?.success) {
-            emit({ status: "done", summary: `Executed local command: ${fastMatch.command.id}` });
-            return { status: "done", fastPath: true, summary: fastMatch.command.id, steps: 1 };
+            emit({ status: "done", summary: `Executed local command: ${fastMatch.commandId}` });
+            return {
+              status: "done",
+              runId,
+              fastPath: true,
+              summary: fastMatch.commandId,
+              steps: 1,
+            };
           }
         }
       }
@@ -265,16 +316,17 @@ class SkydiveAgentLoop {
         }
 
         if (safety.decision === "confirm") {
+          const confirmationPromise = this._waitForConfirmation(runId, step);
           emit({
             status: "confirm_required",
             step,
             action,
             message: safety.reason,
           });
-          const approved = await this._waitForConfirmation();
+          const approved = await confirmationPromise;
           if (!approved || controller.signal.aborted) {
             emit({ status: "cancelled", step, message: "Action declined or cancelled" });
-            return { status: "cancelled", steps: history.length };
+            return { status: "cancelled", runId, steps: history.length };
           }
         }
 
@@ -282,15 +334,28 @@ class SkydiveAgentLoop {
         const execResult = await execute(action, controller.signal);
         lastCursor = safeCursorPoint();
 
+        await new Promise((r) => setTimeout(r, 250));
+
+        let postObs = null;
+        if (execResult?.success && !controller.signal.aborted && typeof observe === "function") {
+          try {
+            postObs = await observe();
+          } catch {
+            postObs = null;
+          }
+        }
+
+        const execSuccess = Boolean(execResult?.success);
         history.push({
           step,
           action: action.action,
+          execSuccess,
+          verifiedWindowTitle: postObs?.windowTitle ?? "",
+          verifiedProcessName: postObs?.processName ?? "",
           summary: `${action.action}${action.targetName ? ` "${action.targetName}"` : ""} -> ${
-            execResult?.success ? "ok" : execResult?.error || "failed"
+            execSuccess ? "ok" : execResult?.error || "failed"
           }`,
         });
-
-        await new Promise((r) => setTimeout(r, 250));
       }
 
       emit({ status: "failed", error: `Reached max steps (${maxSteps})` });

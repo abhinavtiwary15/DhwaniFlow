@@ -44,14 +44,14 @@ function registerAgentIpc({
     });
   });
 
-  ipcMain.handle("agent:cancel", async (event) => {
+  ipcMain.handle("agent:cancel", async (event, token) => {
     validateSender(event);
-    return { cancelled: agentLoop.cancel() };
+    return { cancelled: agentLoop.cancel("Cancelled by user", token) };
   });
 
-  ipcMain.handle("agent:confirm-step", async (event, approved) => {
+  ipcMain.handle("agent:confirm-step", async (event, approved, token) => {
     validateSender(event);
-    return { ok: agentLoop.confirmStep(Boolean(approved)) };
+    return { ok: agentLoop.confirmStep(Boolean(approved), token) };
   });
 
   ipcMain.handle("agent:get-status", async (event) => {

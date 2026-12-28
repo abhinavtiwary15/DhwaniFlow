@@ -47,7 +47,14 @@ function validateAndResolveAction(rawAction, elements = []) {
       x = targetElement.cx;
       y = targetElement.cy;
     }
-    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 16384 || y > 16384) {
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      x < -16384 ||
+      y < -16384 ||
+      x > 16384 ||
+      y > 16384
+    ) {
       throw new Error("Click action requires valid elementId or (x, y) coordinates");
     }
     const button = ["left", "right", "double"].includes(obj.button) ? obj.button : "left";
