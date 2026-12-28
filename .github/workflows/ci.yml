@@ -78,6 +78,10 @@ jobs:
       - name: Install Python Dependencies
         run: pip install numpy soundfile scipy jiwer requests matplotlib faster-whisper
 
+      - name: Install System Dependencies (Windows)
+        shell: pwsh
+        run: choco install ffmpeg -y --no-progress
+
       - name: Compile Native Windows Helpers & Run Windows CI Checks
         shell: pwsh
         run: |
