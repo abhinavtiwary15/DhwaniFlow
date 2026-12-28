@@ -1,7 +1,7 @@
 {
   "name": "dhwaniflow",
   "version": "1.11.0",
-  "description": "Hinglish voice dictation desktop app for developers, powered by Gnani Prisma and Timbre",
+  "description": "Local-first Hinglish voice dictation and desktop automation app for developers",
   "main": "main.js",
   "private": true,
   "engines": {

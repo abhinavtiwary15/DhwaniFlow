@@ -335,25 +335,7 @@ declare global {
 
       // Media Playback control (during dictation)
 
-      // Gnani Speech-to-Text
-      gnaniTranscribe?: (
-        audioBuffer: ArrayBuffer | Uint8Array,
-        options?: {
-          language?: string;
-          format?: string;
-          keyterms?: string[] | string;
-          requestId?: string;
-        }
-      ) => Promise<{
-        transcript: string;
-        text: string;
-        chunks: number;
-        requestId?: string;
-      }>;
-      gnaniCancel?: (requestId?: string) => Promise<{
-        success: boolean;
-        cancelled?: boolean;
-      }>;
+      // Local Speech-to-Text
       sttTranscribe?: (
         audioBuffer: ArrayBuffer | Uint8Array,
         options?: {
