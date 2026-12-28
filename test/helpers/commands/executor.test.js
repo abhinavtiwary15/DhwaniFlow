@@ -1,6 +1,8 @@
 "use strict";
 
+const ipcFixture = require("../harness/ipc-environment").installIpcEnvironment();
 const test = require("node:test");
+test.after(() => ipcFixture.restore());
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");

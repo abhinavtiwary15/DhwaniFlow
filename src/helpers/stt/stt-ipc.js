@@ -10,6 +10,8 @@ const {
   listModels,
   resolveAvailableModel,
   downloadModel,
+  downloadWhisperBinary,
+  getBinarySpec,
   deleteModel,
   getCatalogEntry,
 } = require("./model-manager");
@@ -116,6 +118,7 @@ async function handleGetStatus(event, databaseManager) {
   return {
     engine: "whisper.cpp",
     binaryAvailable: Boolean(binaryPath),
+    binaryInstallSupported: Boolean(getBinarySpec()),
     modelInstalled: Boolean(model),
     activeModelId: model?.id || null,
     preferredModelId: preferredModel,
@@ -162,6 +165,30 @@ async function handleDeleteModel(event, modelId) {
   return deleteModel(modelId);
 }
 
+async function handleInstallBinary(event, windowManager) {
+  validateSender(event);
+  if (activeDownloads.has("__binary__")) {
+    return { success: false, error: "Speech engine installation already in progress" };
+  }
+  const controller = new AbortController();
+  activeDownloads.set("__binary__", controller);
+  try {
+    return await downloadWhisperBinary({
+      signal: controller.signal,
+      onProgress: (progress) => {
+        if (windowManager && typeof windowManager.sendToControlPanel === "function") {
+          windowManager.sendToControlPanel("stt-model-progress", {
+            modelId: "__binary__",
+            ...progress,
+          });
+        }
+      },
+    });
+  } finally {
+    activeDownloads.delete("__binary__");
+  }
+}
+
 function registerSttIpc({
   ipcMain = require("electron").ipcMain,
   databaseManager,
@@ -177,6 +204,7 @@ function registerSttIpc({
     handleDownloadModel(event, modelId, windowManager)
   );
   ipcMain.handle("stt:delete-model", (event, modelId) => handleDeleteModel(event, modelId));
+  ipcMain.handle("stt:install-binary", (event) => handleInstallBinary(event, windowManager));
 }
 
 module.exports = {
@@ -187,6 +215,7 @@ module.exports = {
   handleListModels,
   handleDownloadModel,
   handleDeleteModel,
+  handleInstallBinary,
   getQueueLength,
   getActiveRequests,
 };

@@ -3,11 +3,7 @@ const debugLogger = require("./debugLogger");
 const sidecarPidFile = require("./sidecarPidFile");
 
 const EXPECTED_BINARY_FRAGMENTS = {
-  parakeet: ["sherpa-onnx-ws-", "sherpa-onnx-online-ws-"],
-  whisper: ["whisper-server"],
-  llama: ["llama-server"],
-  qdrant: ["qdrant"],
-  diarization: ["sherpa-onnx-diarize"],
+  whisper: ["whisper-cli", "whisper-server"],
 };
 
 // A wedged sidecar can ignore SIGTERM entirely (observed with qdrant spinning

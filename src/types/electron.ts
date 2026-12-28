@@ -335,25 +335,7 @@ declare global {
 
       // Media Playback control (during dictation)
 
-      // Gnani Speech-to-Text
-      gnaniTranscribe?: (
-        audioBuffer: ArrayBuffer | Uint8Array,
-        options?: {
-          language?: string;
-          format?: string;
-          keyterms?: string[] | string;
-          requestId?: string;
-        }
-      ) => Promise<{
-        transcript: string;
-        text: string;
-        chunks: number;
-        requestId?: string;
-      }>;
-      gnaniCancel?: (requestId?: string) => Promise<{
-        success: boolean;
-        cancelled?: boolean;
-      }>;
+      // Local Speech-to-Text
       sttTranscribe?: (
         audioBuffer: ArrayBuffer | Uint8Array,
         options?: {
@@ -367,6 +349,7 @@ declare global {
       sttGetStatus?: () => Promise<{
         engine: string;
         binaryAvailable: boolean;
+        binaryInstallSupported?: boolean;
         modelInstalled: boolean;
         activeModelId: string | null;
         preferredModelId: string;
@@ -393,6 +376,13 @@ declare global {
         error?: string;
       }>;
       sttDeleteModel?: (modelId: string) => Promise<{ success: boolean; modelId: string }>;
+      sttInstallBinary?: () => Promise<{
+        success: boolean;
+        path?: string;
+        extractedCount?: number;
+        downloadedBytes?: number;
+        error?: string;
+      }>;
       onSttModelProgress?: (
         callback: (progress: {
           modelId: string;

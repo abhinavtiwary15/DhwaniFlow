@@ -85,13 +85,22 @@ test(
     for (const file of [
       "DhwaniFlow.exe",
       "resources/app.asar",
+      "resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node",
       "resources/bin/windows-key-listener.exe",
       "resources/bin/windows-fast-paste.exe",
       "resources/bin/windows-helpers.json",
       "resources/windows-command-helper.ps1",
+      "resources/windows-uia-helper.ps1",
       "resources/LICENSE.dhwaniflow",
     ]) {
       assert.ok(fs.existsSync(path.join(application, file)), `Missing packaged resource: ${file}`);
+    }
+    for (const obsolete of [
+      "resources/bin/qdrant-win32-x64.exe",
+      "resources/bin/yt-dlp-win32-x64.exe",
+      "resources/bin/ow-onnxrt.dll",
+    ]) {
+      assert.ok(!fs.existsSync(path.join(application, obsolete)), `Obsolete sidecar packaged: ${obsolete}`);
     }
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dhwaniflow-release-test-"));
     const attemptedHosts = [];
@@ -164,16 +173,17 @@ test(
       await client.send("Runtime.enable");
       const result = await client.send("Runtime.evaluate", {
         expression:
-          "(async()=>({bridge:!!window.electronAPI,configured:(await window.electronAPI.gnaniGetStatus()).configured}))()",
+          "(async()=>({bridge:!!window.electronAPI,status:await window.electronAPI.sttGetStatus()}))()",
         returnByValue: true,
         awaitPromise: true,
       });
       assert.equal(result.exceptionDetails, undefined, "Packaged preload IPC must work");
       assert.equal(result.result.value.bridge, true);
+      assert.equal(result.result.value.status?.engine, "whisper.cpp");
       assert.equal(
-        result.result.value.configured,
+        result.result.value.status?.modelInstalled,
         false,
-        "Fresh profile must have no API credential"
+        "Fresh profile must have no installed speech model"
       );
     }
     await pause(60000);

@@ -85,10 +85,10 @@ function parseMultipartBody(body, contentType) {
 }
 
 // ---------------------------------------------------------
-// 2. Local Fake Gnani Server
+// 2. Local Fake Server
 // ---------------------------------------------------------
 
-class FakeGnaniServer {
+class FakeLocalServer {
   constructor() {
     this.server = null;
     this.port = 0;
@@ -402,7 +402,7 @@ async function main() {
   fs.mkdirSync(modelsDir, { recursive: true });
   fs.writeFileSync(path.join(modelsDir, "ggml-base-q5_1.bin"), Buffer.alloc(1024 * 1024 + 64));
 
-  const fakeServer = new FakeGnaniServer();
+  const fakeServer = new FakeLocalServer();
   await fakeServer.start();
   console.log(`[E2E] Local fake STT & Ollama server running at http://127.0.0.1:${fakeServer.port}`);
 

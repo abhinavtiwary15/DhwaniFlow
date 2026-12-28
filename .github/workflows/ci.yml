@@ -53,10 +53,9 @@ jobs:
       - name: Release Hygiene Verification
         run: node scripts/release-check.mjs
 
-  build-installer:
-    name: Build and Verify Signed Windows Installer
+  windows-package:
+    name: Build and Verify Windows Installer
     runs-on: windows-latest
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: validate
     steps:
       - name: Checkout Repository
@@ -68,39 +67,45 @@ jobs:
           node-version: 24
           cache: npm
 
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
       - name: Install Node Dependencies
         run: npm ci
 
-      - name: Build Renderer
-        run: npm run build:renderer
+      - name: Ensure Electron Binary Installed
+        run: node node_modules/electron/install.js
 
-      - name: Build Signed Windows Installer
+      - name: Install Python Dependencies
+        run: pip install numpy soundfile scipy jiwer requests matplotlib faster-whisper
+
+      - name: Install System Dependencies (Windows)
         shell: pwsh
-        env:
-          CSC_LINK: ${{ secrets.WINDOWS_SIGNING_CERTIFICATE }}
-          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Compile Native Windows Helpers & Run Windows CI Checks
+        shell: pwsh
         run: |
-          if (-not $env:CSC_LINK -or -not $env:CSC_KEY_PASSWORD) { throw 'Configure the Windows release signing certificate and password before releasing.' }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (-not $installation) { throw 'An x64 Windows C compiler is required for release helpers.' }
-          $developerCommand = Join-Path $installation 'Common7\Tools\VsDevCmd.bat'
-          & cmd.exe /d /s /c "`"call `"$developerCommand`" -arch=x64 && npm run dist:win:release`""
+          if (-not $installation) { throw 'An x64 Windows C compiler is required for Windows CI.' }
+          Import-Module (Join-Path $installation 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=x64'
+          npm run prepare:win
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Verify Trusted Windows Signatures
-        shell: pwsh
-        run: |
-          $files = @('dist/win-unpacked/DhwaniFlow.exe', 'dist/win-unpacked/resources/bin/windows-key-listener.exe', 'dist/win-unpacked/resources/bin/windows-fast-paste.exe')
-          $files += @(Get-ChildItem -LiteralPath dist -Filter '*.exe' | ForEach-Object { $_.FullName })
-          foreach ($file in $files) {
-            if ((Get-AuthenticodeSignature -LiteralPath $file).Status -ne 'Valid') { throw 'A release executable does not have a trusted valid signature.' }
-          }
+          npm run build:renderer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run dist:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Packaged Windows Startup
         run: npm run test:release:win
 
-      - name: Upload Installer Artifact
+      - name: Upload Unsigned Windows Installer
         uses: actions/upload-artifact@v7
         with:
           name: dhwaniflow-windows-installer
