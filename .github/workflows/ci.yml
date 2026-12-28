@@ -75,6 +75,9 @@ jobs:
       - name: Install Node Dependencies
         run: npm ci
 
+      - name: Ensure Electron Binary Installed
+        run: node node_modules/electron/install.js
+
       - name: Install Python Dependencies
         run: pip install numpy soundfile scipy jiwer requests matplotlib faster-whisper
 
