@@ -594,24 +594,6 @@
       "recommended": "Recommended",
       "chooseAnother": "Choose another"
     },
-    "gnani": {
-      "title": "Configure Speech API",
-      "subtitle": "Enter your Gnani API key and select your preferred dictation language.",
-      "apiKey": "Gnani API Key",
-      "apiKeyPlaceholder": "Enter Gnani API key...",
-      "saveKey": "Save",
-      "testKey": "Test",
-      "keySaved": "API key saved securely.",
-      "keyValid": "Key verified successfully.",
-      "keyInvalid": "Invalid API key.",
-      "saveFailed": "Failed to save key.",
-      "testFailed": "Validation failed.",
-      "language": "Dictation Language",
-      "languageDesc": "Target language and script style for speech recognition.",
-      "configuredBadge": "Configured",
-      "notConfiguredBadge": "Not Configured",
-      "optionalNotice": "You can also configure or update your key later in Settings > Speech."
-    },
     "getStarted": "Start Dictating"
   },
   "streaming": {
