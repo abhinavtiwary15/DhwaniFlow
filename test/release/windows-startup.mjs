@@ -173,16 +173,17 @@ test(
       await client.send("Runtime.enable");
       const result = await client.send("Runtime.evaluate", {
         expression:
-          "(async()=>({bridge:!!window.electronAPI,configured:(await window.electronAPI.gnaniGetStatus()).configured}))()",
+          "(async()=>({bridge:!!window.electronAPI,status:await window.electronAPI.sttGetStatus()}))()",
         returnByValue: true,
         awaitPromise: true,
       });
       assert.equal(result.exceptionDetails, undefined, "Packaged preload IPC must work");
       assert.equal(result.result.value.bridge, true);
+      assert.equal(result.result.value.status?.engine, "whisper.cpp");
       assert.equal(
-        result.result.value.configured,
+        result.result.value.status?.modelInstalled,
         false,
-        "Fresh profile must have no API credential"
+        "Fresh profile must have no installed speech model"
       );
     }
     await pause(60000);
