@@ -48,6 +48,7 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     }>
   >([]);
   const [sttBinaryReady, setSttBinaryReady] = useState<boolean>(false);
+  const [sttBinarySupported, setSttBinarySupported] = useState<boolean>(false);
   const [downloadingModelId, setDownloadingModelId] = useState<string | null>(null);
   const [downloadPercent, setDownloadPercent] = useState<number>(0);
   const [sttFeedback, setSttFeedback] = useState<{
@@ -86,7 +87,10 @@ export default function SettingsPage({ section }: SettingsPageProps) {
         window.electronAPI?.sttGetStatus?.(),
         window.electronAPI?.sttListModels?.(),
       ]);
-      if (status) setSttBinaryReady(Boolean(status.binaryAvailable));
+      if (status) {
+        setSttBinaryReady(Boolean(status.binaryAvailable));
+        setSttBinarySupported(Boolean(status.binaryInstallSupported));
+      }
       if (Array.isArray(list)) setSttModels(list);
     } catch {}
   };
@@ -117,6 +121,25 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     });
     return () => dispose?.();
   }, [downloadingModelId]);
+
+  const handleInstallBinary = async () => {
+    setDownloadingModelId("__binary__");
+    setDownloadPercent(0);
+    setSttFeedback(null);
+    try {
+      const res = await window.electronAPI?.sttInstallBinary?.();
+      if (res?.success) {
+        setSttFeedback({ status: "success", message: "Local speech engine installed." });
+        await refreshSttState();
+      } else {
+        setSttFeedback({ error: res?.error || "Failed to install speech engine" });
+      }
+    } catch (err: any) {
+      setSttFeedback({ error: err?.message || "Failed to install speech engine" });
+    } finally {
+      setDownloadingModelId(null);
+    }
+  };
 
   const handleDownloadModel = async (modelId: string) => {
     setDownloadingModelId(modelId);
@@ -432,12 +455,28 @@ export default function SettingsPage({ section }: SettingsPageProps) {
                     {t("settings.speech.ready", "Binary Ready")}
                   </Badge>
                 ) : (
-                  <Badge
-                    variant="outline"
-                    className="text-[11px] border-amber-500/40 text-amber-500 bg-amber-500/10"
-                  >
-                    {t("settings.speech.binaryMissing", "Binary Missing")}
-                  </Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      variant="outline"
+                      className="text-[11px] border-amber-500/40 text-amber-500 bg-amber-500/10"
+                    >
+                      {t("settings.speech.binaryMissing", "Binary Missing")}
+                    </Badge>
+                    {sttBinarySupported && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={downloadingModelId !== null}
+                        onClick={handleInstallBinary}
+                        className="h-7 text-[11px]"
+                      >
+                        {downloadingModelId === "__binary__"
+                          ? `Installing ${downloadPercent}%`
+                          : "Install Engine"}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
 

@@ -35,6 +35,7 @@ export default function LocalSetupStep({
 
   const [models, setModels] = useState<WhisperModelInfo[]>([]);
   const [binaryAvailable, setBinaryAvailable] = useState<boolean>(true);
+  const [binaryInstallSupported, setBinaryInstallSupported] = useState<boolean>(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadPercent, setDownloadPercent] = useState<number>(0);
   const [feedback, setFeedback] = useState<{ status: "success" | "error"; message: string } | null>(
@@ -49,6 +50,7 @@ export default function LocalSetupStep({
       ]);
       if (status) {
         setBinaryAvailable(Boolean(status.binaryAvailable));
+        setBinaryInstallSupported(Boolean(status.binaryInstallSupported));
       }
       if (Array.isArray(list)) {
         setModels(list);
@@ -65,6 +67,25 @@ export default function LocalSetupStep({
     });
     return () => dispose?.();
   }, [downloadingId]);
+
+  const handleInstallBinary = async () => {
+    setDownloadingId("__binary__");
+    setDownloadPercent(0);
+    setFeedback(null);
+    try {
+      const res = await window.electronAPI?.sttInstallBinary?.();
+      if (res?.success) {
+        setFeedback({ status: "success", message: "Speech engine installed locally." });
+        await refreshStatus();
+      } else {
+        setFeedback({ status: "error", message: res?.error || "Speech engine install failed." });
+      }
+    } catch (err: any) {
+      setFeedback({ status: "error", message: err?.message || "Speech engine install failed." });
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   const handleDownload = async (modelId: string) => {
     setDownloadingId(modelId);
@@ -108,12 +129,25 @@ export default function LocalSetupStep({
         </div>
 
         {!binaryAvailable && (
-          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-300 flex items-start gap-2">
-            <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-            <span>
-              whisper-cli binary was not found in resources/bin. You can still finish setup and
-              place whisper-cli.exe in the app bin directory.
-            </span>
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-300 flex items-center justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+              <span>
+                Speech engine binary was not found locally. Install it to enable offline dictation.
+              </span>
+            </div>
+            {binaryInstallSupported && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={downloadingId !== null}
+                onClick={handleInstallBinary}
+                className="shrink-0 h-7 text-[11px] border-amber-400/50 text-amber-200 hover:bg-amber-500/20"
+              >
+                {downloadingId === "__binary__" ? `${downloadPercent}%` : "Install (~9 MB)"}
+              </Button>
+            )}
           </div>
         )}
 
