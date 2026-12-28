@@ -95,6 +95,8 @@ jobs:
           Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=x64'
           npm run prepare:win
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:renderer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run test:ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run dist:win
