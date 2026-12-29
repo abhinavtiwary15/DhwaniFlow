@@ -49,6 +49,10 @@ export interface SettingsState {
   vlmEndpoint: string;
   vlmModel: string;
   showLatencyBadge: boolean;
+  cloudProvider: "none" | "openai" | "openrouter" | "custom";
+  cloudEndpoint: string;
+  cloudModel: string;
+  cloudConsentMode: "ask_per_task" | "disabled";
 
   // Actions
   setUiLanguage: (uiLanguage: string) => void;
@@ -80,6 +84,10 @@ export interface SettingsState {
   setVlmEndpoint: (vlmEndpoint: string) => void;
   setVlmModel: (vlmModel: string) => void;
   setShowLatencyBadge: (showLatencyBadge: boolean) => void;
+  setCloudProvider: (cloudProvider: "none" | "openai" | "openrouter" | "custom") => void;
+  setCloudEndpoint: (cloudEndpoint: string) => void;
+  setCloudModel: (cloudModel: string) => void;
+  setCloudConsentMode: (cloudConsentMode: "ask_per_task" | "disabled") => void;
   updateTranscriptionSettings: (patch: Partial<SettingsState>) => void;
   applyCustomDictionaryFromExternal: (words: string[]) => void;
   applySnippetsFromExternal: (snippets: Snippet[]) => void;
@@ -149,6 +157,10 @@ export const useSettingsStore = create<SettingsState>()((set) => ({
   vlmEndpoint: "http://127.0.0.1:11434",
   vlmModel: "",
   showLatencyBadge: true,
+  cloudProvider: "none",
+  cloudEndpoint: "",
+  cloudModel: "",
+  cloudConsentMode: "ask_per_task",
 
   setUiLanguage: (uiLanguage) => {
     set({ uiLanguage });
@@ -251,6 +263,22 @@ export const useSettingsStore = create<SettingsState>()((set) => ({
   setShowLatencyBadge: (showLatencyBadge) => {
     set({ showLatencyBadge });
     persistSetting("showLatencyBadge", showLatencyBadge);
+  },
+  setCloudProvider: (cloudProvider) => {
+    set({ cloudProvider });
+    persistSetting("cloudProvider", cloudProvider);
+  },
+  setCloudEndpoint: (cloudEndpoint) => {
+    set({ cloudEndpoint });
+    persistSetting("cloudEndpoint", cloudEndpoint);
+  },
+  setCloudModel: (cloudModel) => {
+    set({ cloudModel });
+    persistSetting("cloudModel", cloudModel);
+  },
+  setCloudConsentMode: (cloudConsentMode) => {
+    set({ cloudConsentMode });
+    persistSetting("cloudConsentMode", cloudConsentMode);
   },
   updateTranscriptionSettings: (patch) => {
     set((s) => ({ ...s, ...patch }));

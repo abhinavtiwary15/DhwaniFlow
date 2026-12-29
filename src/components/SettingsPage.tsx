@@ -61,6 +61,10 @@ export default function SettingsPage({ section }: SettingsPageProps) {
     lmstudio?: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
   } | null>(null);
   const [discoveringVlm, setDiscoveringVlm] = useState(false);
+  const [cloudApiKeyInput, setCloudApiKeyInput] = useState("");
+  const [cloudKeyConfigured, setCloudKeyConfigured] = useState(false);
+  const [savingCloudKey, setSavingCloudKey] = useState(false);
+  const [cloudKeyFeedback, setCloudKeyFeedback] = useState<string | null>(null);
 
   const handleDiscoverVlm = async () => {
     setDiscoveringVlm(true);
@@ -108,6 +112,12 @@ export default function SettingsPage({ section }: SettingsPageProps) {
         .then((v) => {
           setAppVersion(typeof v === "string" ? v : v.version || "");
         })
+        .catch(() => {});
+    }
+    if (window.electronAPI?.agentGetCloudKeyStatus) {
+      window.electronAPI
+        .agentGetCloudKeyStatus()
+        .then((res) => setCloudKeyConfigured(Boolean(res?.configured)))
         .catch(() => {});
     }
     void refreshSttState();
@@ -666,6 +676,151 @@ export default function SettingsPage({ section }: SettingsPageProps) {
                 className="w-48 rounded border border-border bg-background px-2.5 py-1 text-xs text-foreground"
               />
             </SettingsRow>
+          </SettingsSection>
+
+          <SettingsSection title={t("settings.cloud.title", "Optional Cloud Fallback")}>
+            <SettingsRow
+              label={t("settings.cloud.provider", "Cloud Provider")}
+              description={t(
+                "settings.cloud.providerDesc",
+                "Local-only by default. External cloud inference is only used when explicitly enabled and approved per task."
+              )}
+            >
+              <select
+                value={settings.cloudProvider || "none"}
+                onChange={(e) => {
+                  const next = e.target.value as "none" | "openai" | "openrouter" | "custom";
+                  settings.setCloudProvider(next);
+                  if (next === "openai" && !settings.cloudEndpoint) {
+                    settings.setCloudEndpoint("https://api.openai.com/v1");
+                  } else if (next === "openrouter" && !settings.cloudEndpoint) {
+                    settings.setCloudEndpoint("https://openrouter.ai/api/v1");
+                  }
+                }}
+                className="text-xs rounded border border-border bg-background p-1.5 text-foreground"
+              >
+                <option value="none">Off (Local-Only Default)</option>
+                <option value="openai">OpenAI</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="custom">Custom OpenAI-Compatible</option>
+              </select>
+            </SettingsRow>
+
+            <SettingsRow
+              label={t("settings.cloud.consentMode", "Cloud Consent Policy")}
+              description={t(
+                "settings.cloud.consentModeDesc",
+                "Require explicit per-task approval or disable all external cloud transmission."
+              )}
+            >
+              <select
+                value={settings.cloudConsentMode || "ask_per_task"}
+                onChange={(e) =>
+                  settings.setCloudConsentMode(e.target.value as "ask_per_task" | "disabled")
+                }
+                className="text-xs rounded border border-border bg-background p-1.5 text-foreground"
+              >
+                <option value="ask_per_task">Ask Per Task (Recommended)</option>
+                <option value="disabled">Disabled (Never Transmit)</option>
+              </select>
+            </SettingsRow>
+
+            <SettingsRow
+              label={t("settings.cloud.endpoint", "Cloud Endpoint")}
+              description={t("settings.cloud.endpointDesc", "External OpenAI-compatible base URL.")}
+            >
+              <input
+                type="text"
+                value={settings.cloudEndpoint || ""}
+                onChange={(e) => settings.setCloudEndpoint(e.target.value)}
+                placeholder="https://api.openai.com/v1"
+                disabled={settings.cloudProvider === "none"}
+                className="w-56 rounded border border-border bg-background px-2.5 py-1 text-xs text-foreground disabled:opacity-50"
+              />
+            </SettingsRow>
+
+            <SettingsRow
+              label={t("settings.cloud.model", "Cloud Vision Model")}
+              description={t("settings.cloud.modelDesc", "e.g. gpt-4o-mini, anthropic/claude-3.5-sonnet")}
+            >
+              <input
+                type="text"
+                value={settings.cloudModel || ""}
+                onChange={(e) => settings.setCloudModel(e.target.value)}
+                placeholder="gpt-4o-mini"
+                disabled={settings.cloudProvider === "none"}
+                className="w-48 rounded border border-border bg-background px-2.5 py-1 text-xs text-foreground disabled:opacity-50"
+              />
+            </SettingsRow>
+
+            <SettingsRow
+              label={t("settings.cloud.apiKey", "Cloud API Key")}
+              description={t(
+                "settings.cloud.apiKeyDesc",
+                cloudKeyConfigured
+                  ? "Stored securely in OS encrypted storage. Never exposed to the UI."
+                  : "Stored securely in OS encrypted storage when saved."
+              )}
+            >
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="password"
+                  value={cloudApiKeyInput}
+                  onChange={(e) => setCloudApiKeyInput(e.target.value)}
+                  placeholder={cloudKeyConfigured ? "•••••••• (Configured)" : "sk-..."}
+                  className="w-44 rounded border border-border bg-background px-2.5 py-1 text-xs text-foreground"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={savingCloudKey || !cloudApiKeyInput.trim()}
+                  onClick={async () => {
+                    setSavingCloudKey(true);
+                    setCloudKeyFeedback(null);
+                    try {
+                      const res = await window.electronAPI?.agentSetCloudKey?.(cloudApiKeyInput);
+                      setCloudKeyConfigured(Boolean(res?.configured));
+                      setCloudApiKeyInput("");
+                      setCloudKeyFeedback("Saved securely.");
+                    } catch {
+                      setCloudKeyFeedback("Failed to save key.");
+                    } finally {
+                      setSavingCloudKey(false);
+                    }
+                  }}
+                  className="h-7 text-xs"
+                >
+                  Save
+                </Button>
+                {cloudKeyConfigured && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={savingCloudKey}
+                    onClick={async () => {
+                      setSavingCloudKey(true);
+                      setCloudKeyFeedback(null);
+                      try {
+                        const res = await window.electronAPI?.agentSetCloudKey?.("");
+                        setCloudKeyConfigured(Boolean(res?.configured));
+                        setCloudApiKeyInput("");
+                        setCloudKeyFeedback("Key cleared.");
+                      } catch {
+                        setCloudKeyFeedback("Failed to clear key.");
+                      } finally {
+                        setSavingCloudKey(false);
+                      }
+                    }}
+                    className="h-7 text-xs text-destructive"
+                  >
+                    Clear
+                  </Button>
+                )}
+              </div>
+            </SettingsRow>
+            {cloudKeyFeedback && (
+              <p className="text-[11px] text-muted-foreground">{cloudKeyFeedback}</p>
+            )}
           </SettingsSection>
         </div>
       )}

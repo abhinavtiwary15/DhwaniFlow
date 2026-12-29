@@ -443,6 +443,8 @@ declare global {
         approved: boolean,
         token?: { runId?: string }
       ) => Promise<{ ok: boolean }>;
+      agentSetCloudKey?: (apiKey: string) => Promise<{ ok: boolean; configured: boolean }>;
+      agentGetCloudKeyStatus?: () => Promise<{ configured: boolean }>;
       agentGetStatus?: () => Promise<{
         running: boolean;
         activeCount?: number;
@@ -478,7 +480,31 @@ declare global {
           startedAt: number;
         }>
       >;
-      onAgentStepUpdate?: (callback: (payload: any) => void) => () => void;
+      onAgentStepUpdate?: (
+        callback: (payload: {
+          runId?: string;
+          goal?: string;
+          executionMode?: "foreground" | "background";
+          status?: string;
+          message?: string;
+          summary?: string;
+          error?: string;
+          step?: number;
+          endpoint?: string;
+          provider?: string;
+          hasScreenshot?: boolean;
+          dataScope?: {
+            screenshot?: boolean;
+            ocr?: boolean;
+            uia?: boolean;
+            includesScreenshot?: boolean;
+            includesOcr?: boolean;
+            includesUia?: boolean;
+            windowTitle?: boolean | string;
+          };
+          [key: string]: any;
+        }) => void
+      ) => () => void;
       onGuideAnnotationUpdate?: (callback: (payload: any) => void) => () => void;
 
       // Logging

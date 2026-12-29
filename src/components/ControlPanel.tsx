@@ -45,7 +45,17 @@ interface AgentStatusState {
   error?: string;
   step?: number;
   endpoint?: string;
+  provider?: string;
   hasScreenshot?: boolean;
+  dataScope?: {
+    screenshot?: boolean;
+    ocr?: boolean;
+    uia?: boolean;
+    includesScreenshot?: boolean;
+    includesOcr?: boolean;
+    includesUia?: boolean;
+    windowTitle?: boolean | string;
+  };
   recoveryReason?: string;
   recoveryAttempt?: number;
   plan?: AgentPlanItem[];
@@ -498,17 +508,47 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                           </div>
                           <p className="text-[11px] text-muted-foreground">
                             Local VLM is unavailable. Approve sending this task to external
-                            endpoint{" "}
+                            provider{" "}
+                            <span className="font-semibold text-foreground">
+                              {agentStatus.provider && agentStatus.provider !== "none"
+                                ? agentStatus.provider
+                                : "custom"}
+                            </span>{" "}
+                            at{" "}
                             <span className="font-mono text-foreground">
                               {agentStatus.endpoint || "configured cloud AI"}
                             </span>
                             ?
                           </p>
-                          <p className="text-[11px] text-muted-foreground">
-                            {agentStatus.hasScreenshot !== false
-                              ? "Notice: A screen screenshot and UI context will be transmitted externally for this task only."
-                              : "Notice: Task context will be transmitted externally for this task only."}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                            <span className="font-medium text-foreground">Data scope:</span>
+                            {(agentStatus.dataScope?.includesScreenshot ??
+                              agentStatus.dataScope?.screenshot ??
+                              agentStatus.hasScreenshot !== false) && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-foreground">
+                                Screenshot
+                              </span>
+                            )}
+                            {(agentStatus.dataScope?.includesOcr ??
+                              agentStatus.dataScope?.ocr ??
+                              true) && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-foreground">
+                                OCR
+                              </span>
+                            )}
+                            {(agentStatus.dataScope?.includesUia ??
+                              agentStatus.dataScope?.uia ??
+                              true) && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-foreground">
+                                UIA
+                              </span>
+                            )}
+                            {agentStatus.dataScope?.windowTitle !== false && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-foreground">
+                                Window Title
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
                       <div className="flex shrink-0 gap-1.5">

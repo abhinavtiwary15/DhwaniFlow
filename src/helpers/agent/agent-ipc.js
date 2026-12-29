@@ -1,7 +1,141 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const { validateSender } = require("../ipc-security");
 const { discoverLocalRuntimes } = require("./model-discovery");
 const { AgentTaskManager } = require("./task-manager");
 const { listTaskSessions } = require("./task-store");
+
+const CLOUD_KEY_FILENAME = "cloud-key.enc";
+const CLOUD_KEY_SECRET_NAME = "skydive_cloud_api_key";
+
+function createCloudKeyStore({ databaseManager } = {}) {
+  let memoryTestKey = "";
+
+  function getElectronApis() {
+    try {
+      const electron = require("electron");
+      return {
+        app: electron?.app,
+        safeStorage: electron?.safeStorage,
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  function getSecretCrypto() {
+    try {
+      return require("../secretCrypto");
+    } catch {
+      return null;
+    }
+  }
+
+  function getKeyFilePath() {
+    const { app } = getElectronApis();
+    if (!app || typeof app.getPath !== "function") return null;
+    return path.join(app.getPath("userData"), CLOUD_KEY_FILENAME);
+  }
+
+  function canUseFileCrypto() {
+    const { safeStorage } = getElectronApis();
+    const secretCrypto = getSecretCrypto();
+    if (secretCrypto && typeof secretCrypto.isAvailable === "function") {
+      try {
+        if (secretCrypto.isAvailable()) return { mode: "secretCrypto", secretCrypto, safeStorage };
+      } catch {}
+    }
+    if (safeStorage && typeof safeStorage.isEncryptionAvailable === "function") {
+      try {
+        if (safeStorage.isEncryptionAvailable()) return { mode: "safeStorage", safeStorage };
+      } catch {}
+    }
+    return null;
+  }
+
+  function setKey(rawKey) {
+    const normalized = rawKey.trim();
+
+    if (
+      databaseManager &&
+      typeof databaseManager.setEncryptedSecret === "function"
+    ) {
+      databaseManager.setEncryptedSecret(CLOUD_KEY_SECRET_NAME, normalized);
+      return Boolean(normalized);
+    }
+
+    const filePath = getKeyFilePath();
+    const cryptoBackend = canUseFileCrypto();
+
+    if (!normalized) {
+      memoryTestKey = "";
+      if (filePath) {
+        try {
+          fs.unlinkSync(filePath);
+        } catch (error) {
+          if (error?.code !== "ENOENT") throw error;
+        }
+      }
+      return false;
+    }
+
+    if (filePath && cryptoBackend) {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      const encrypted =
+        cryptoBackend.mode === "secretCrypto"
+          ? cryptoBackend.secretCrypto.encrypt(normalized)
+          : cryptoBackend.safeStorage.encryptString(normalized);
+      const tmpPath = `${filePath}.tmp`;
+      fs.writeFileSync(tmpPath, encrypted, { mode: 0o600 });
+      fs.renameSync(tmpPath, filePath);
+      return true;
+    }
+
+    if (process.env.NODE_ENV === "test") {
+      memoryTestKey = normalized;
+      return true;
+    }
+
+    throw new Error("Secure storage is unavailable for Cloud API key");
+  }
+
+  function getKey() {
+    if (
+      databaseManager &&
+      typeof databaseManager.getEncryptedSecret === "function"
+    ) {
+      return databaseManager.getEncryptedSecret(CLOUD_KEY_SECRET_NAME) || "";
+    }
+
+    const filePath = getKeyFilePath();
+    const cryptoBackend = canUseFileCrypto();
+
+    if (filePath && cryptoBackend) {
+      try {
+        const buf = fs.readFileSync(filePath);
+        if (cryptoBackend.mode === "secretCrypto") {
+          return cryptoBackend.secretCrypto.decrypt(buf)?.value || "";
+        }
+        return cryptoBackend.safeStorage.decryptString(buf) || "";
+      } catch (error) {
+        if (error?.code === "ENOENT") return "";
+        return "";
+      }
+    }
+
+    if (process.env.NODE_ENV === "test") {
+      return memoryTestKey;
+    }
+
+    return "";
+  }
+
+  return {
+    setKey,
+    getKey,
+    isConfigured: () => Boolean(getKey()),
+  };
+}
 
 function registerAgentIpc({
   ipcMain = require("electron").ipcMain,
@@ -10,6 +144,7 @@ function registerAgentIpc({
   clipboardManager,
 } = {}) {
   const taskManager = new AgentTaskManager({ clipboardManager });
+  const cloudKeyStore = createCloudKeyStore({ databaseManager });
 
   ipcMain.handle("agent:discover-models", async (event) => {
     validateSender(event);
@@ -43,10 +178,16 @@ function registerAgentIpc({
     const agentMode = databaseManager?.getSetting?.("agentMode") || "tutor";
     const vlmEndpoint = databaseManager?.getSetting?.("vlmEndpoint") || "http://127.0.0.1:11434";
     const vlmModel = databaseManager?.getSetting?.("vlmModel") || "";
-    const cloudEndpoint = databaseManager?.getSetting?.("cloudEndpoint") || "";
-    const cloudApiKey = databaseManager?.getSetting?.("cloudApiKey") || "";
-    const cloudModel = databaseManager?.getSetting?.("cloudModel") || "";
-    const useCloudFallback = Boolean(databaseManager?.getSetting?.("useCloudFallback"));
+    const cloudProvider = databaseManager?.getSetting?.("cloudProvider") || "none";
+    const cloudConsentMode = databaseManager?.getSetting?.("cloudConsentMode") || "ask_per_task";
+    const cloudEnabled = cloudProvider !== "none" && cloudConsentMode !== "disabled";
+    const cloudEndpoint = cloudEnabled
+      ? databaseManager?.getSetting?.("cloudEndpoint") || ""
+      : "";
+    const cloudModel = cloudEnabled ? databaseManager?.getSetting?.("cloudModel") || "" : "";
+    const cloudApiKey = cloudEnabled ? cloudKeyStore.getKey() : "";
+    const useCloudFallback =
+      cloudEnabled && Boolean(databaseManager?.getSetting?.("useCloudFallback"));
 
     return taskManager.startTask({
       goal: goal.trim(),
@@ -59,20 +200,33 @@ function registerAgentIpc({
       cloudModel,
       useCloudFallback,
       onUpdate: (payload) => {
+        const outgoingPayload =
+          payload && payload.status === "cloud_consent_required"
+            ? {
+                ...payload,
+                provider: payload.provider || cloudProvider,
+                dataScope: payload.dataScope || {
+                  screenshot: payload.hasScreenshot !== false,
+                  ocr: true,
+                  uia: true,
+                  windowTitle: true,
+                },
+              }
+            : payload;
         if (windowManager && typeof windowManager.sendToControlPanel === "function") {
-          windowManager.sendToControlPanel("agent-step-update", payload);
+          windowManager.sendToControlPanel("agent-step-update", outgoingPayload);
         }
         if (windowManager?.mainWindow && !windowManager.mainWindow.isDestroyed?.()) {
-          windowManager.mainWindow.webContents.send("agent-step-update", payload);
+          windowManager.mainWindow.webContents.send("agent-step-update", outgoingPayload);
         }
-        if (payload?.status === "tutor_suggestion" && payload?.annotation) {
-          windowManager?.showGuideOverlay?.(payload.annotation);
+        if (outgoingPayload?.status === "tutor_suggestion" && outgoingPayload?.annotation) {
+          windowManager?.showGuideOverlay?.(outgoingPayload.annotation);
         } else if (
-          payload?.status === "cancelled" ||
-          payload?.status === "done" ||
-          payload?.status === "failed" ||
-          payload?.status === "blocked" ||
-          payload?.status === "executing"
+          outgoingPayload?.status === "cancelled" ||
+          outgoingPayload?.status === "done" ||
+          outgoingPayload?.status === "failed" ||
+          outgoingPayload?.status === "blocked" ||
+          outgoingPayload?.status === "executing"
         ) {
           windowManager?.hideGuideOverlay?.();
         }
@@ -119,6 +273,20 @@ function registerAgentIpc({
       throw new Error("Invalid confirmation token");
     }
     return { ok: taskManager.confirmCloudConsent(approved, token) };
+  });
+
+  ipcMain.handle("agent:set-cloud-key", async (event, apiKey) => {
+    validateSender(event);
+    if (typeof apiKey !== "string" || apiKey.length > 4096 || /[\x00-\x1f]/.test(apiKey)) {
+      throw new Error("Invalid cloud API key");
+    }
+    const configured = cloudKeyStore.setKey(apiKey);
+    return { ok: true, configured };
+  });
+
+  ipcMain.handle("agent:get-cloud-key-status", async (event) => {
+    validateSender(event);
+    return { configured: cloudKeyStore.isConfigured() };
   });
 
   ipcMain.handle("agent:get-status", async (event) => {
