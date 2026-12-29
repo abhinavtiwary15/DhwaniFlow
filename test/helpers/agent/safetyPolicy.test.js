@@ -1,6 +1,9 @@
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
-const { evaluateActionSafety } = require("../../../src/helpers/agent/safety-policy");
+const {
+  evaluateActionSafety,
+  evaluateCommandSafety,
+} = require("../../../src/helpers/agent/safety-policy");
 
 describe("safety-policy", () => {
   test("blocks any action when sensitiveContext is true", () => {
@@ -96,5 +99,57 @@ describe("safety-policy", () => {
       { agentMode: "active" }
     );
     assert.equal(typeNoEnter.decision, "allow");
+  });
+
+  test("evaluateCommandSafety blocks on sensitiveContext, uiaUnavailable, or blocked match", () => {
+    assert.equal(
+      evaluateCommandSafety({ commandId: "next_tab" }, { sensitiveContext: true }).decision,
+      "block"
+    );
+    assert.equal(
+      evaluateCommandSafety({ commandId: "copy" }, { uiaUnavailable: true }).decision,
+      "block"
+    );
+    assert.equal(
+      evaluateCommandSafety({ blocked: true, reason: "Prohibited" }, { sensitiveContext: false })
+        .decision,
+      "block"
+    );
+  });
+
+  test("evaluateCommandSafety requires confirm for consequential commands", () => {
+    for (const match of [
+      { commandId: "open_app", params: { appKey: "chrome" } },
+      { commandId: "close_tab", params: {} },
+      { commandId: "type_text", params: { text: "hello" } },
+      { commandId: "press", params: { key: "enter" } },
+    ]) {
+      const res = evaluateCommandSafety(match, { sensitiveContext: false });
+      assert.equal(res.decision, "confirm", `expected confirm for ${match.commandId}`);
+    }
+  });
+
+  test("evaluateCommandSafety allows safe non-destructive commands", () => {
+    for (const commandId of [
+      "next_tab",
+      "previous_tab",
+      "volume",
+      "media",
+      "copy",
+      "select_all",
+      "minimize",
+      "maximize",
+      "snap",
+      "show_desktop",
+    ]) {
+      const res = evaluateCommandSafety({ commandId, params: {} }, { sensitiveContext: false });
+      assert.equal(res.decision, "allow", `expected allow for ${commandId}`);
+    }
+
+    const escRes = evaluateCommandSafety(
+      { commandId: "press", params: { key: "escape" } },
+      { sensitiveContext: false }
+    );
+    assert.equal(escRes.decision, "allow");
   });
 });

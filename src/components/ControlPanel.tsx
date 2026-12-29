@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, Suspense } from "react";
 import { useTranslation } from "react-i18next";
+import { Mic, Square, AlertTriangle } from "./icons";
 import { useHotkey } from "../hooks/useHotkey";
+import { useAudioRecording } from "../hooks/useAudioRecording";
 import { useToast } from "./ui/useToast";
 import {
   useTranscriptions,
@@ -34,6 +36,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
   const [showDiscarded, setShowDiscarded] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [agentGoal, setAgentGoal] = useState("");
+  const [voiceMode, setVoiceMode] = useState<"dictation" | "agent">("agent");
   const [agentStatus, setAgentStatus] = useState<{
     runId?: string;
     status?: string;
@@ -41,10 +44,34 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
     summary?: string;
     error?: string;
     step?: number;
+    endpoint?: string;
+    hasScreenshot?: boolean;
   } | null>(null);
   const [agentRunning, setAgentRunning] = useState(false);
+  const [pendingCommand, setPendingCommand] = useState<{
+    confirmId: string;
+    commandId: string;
+    params?: Record<string, any>;
+    transcript: string;
+    reason?: string;
+    label?: string;
+  } | null>(null);
 
   const hotkey = useHotkey();
+  const {
+    isRecording: isMicRecording,
+    isProcessing: isMicProcessing,
+    isPreparing: isMicPreparing,
+    toggleListening,
+  } = useAudioRecording(toast, {
+    voiceDestination: voiceMode,
+    registerGlobalHotkeys: false,
+    onAgentTranscript: (spokenGoal) => {
+      setAgentGoal(spokenGoal);
+      setAgentRunning(true);
+      setAgentStatus({ status: "starting", message: "Starting Skydive agent..." });
+    },
+  });
 
   useEffect(() => {
     const dispose = window.electronAPI?.onAgentStepUpdate?.((payload) => {
@@ -54,6 +81,21 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
       }
     });
     return () => dispose?.();
+  }, []);
+
+  useEffect(() => {
+    const disposeConfirm = window.electronAPI?.onCommandConfirmRequired?.((payload) => {
+      setPendingCommand(payload);
+    });
+    const disposeOverlay = window.electronAPI?.onCommandOverlayUpdate?.((payload) => {
+      if (!payload || ["cancelled", "executed", "failed", "blocked"].includes(payload.state)) {
+        setPendingCommand(null);
+      }
+    });
+    return () => {
+      disposeConfirm?.();
+      disposeOverlay?.();
+    };
   }, []);
 
   const handleRunAgent = async (e: React.FormEvent) => {
@@ -173,6 +215,60 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                     placeholder="Ask Skydive Agent to do something on screen (local VLM + UIA)..."
                     className="flex-1 bg-transparent px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
                   />
+                  <div
+                    role="group"
+                    aria-label="Voice destination"
+                    className="flex items-center rounded-lg border border-border/60 bg-background/60 p-0.5 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setVoiceMode("dictation")}
+                      className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                        voiceMode === "dictation"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Dictate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVoiceMode("agent")}
+                      className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                        voiceMode === "agent"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Agent
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isMicProcessing || isMicPreparing || (voiceMode === "agent" && agentRunning)}
+                    onClick={() => void toggleListening(voiceMode)}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                      isMicRecording
+                        ? "border-destructive/60 bg-destructive/15 text-destructive"
+                        : "border-border/70 bg-background/80 text-foreground hover:bg-muted"
+                    }`}
+                  >
+                    {isMicRecording ? (
+                      <>
+                        <Square className="h-3 w-3 fill-current" />
+                        Stop Mic
+                      </>
+                    ) : (
+                      <>
+                        <Mic className="h-3 w-3" />
+                        {isMicProcessing
+                          ? "Transcribing..."
+                          : voiceMode === "agent"
+                            ? "Speak Goal"
+                            : "Dictate"}
+                      </>
+                    )}
+                  </button>
                   {agentRunning ? (
                     <button
                       type="button"
@@ -195,7 +291,103 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                     </button>
                   )}
                 </form>
-                {agentStatus && (
+                {pendingCommand && (
+                  <div className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-foreground">
+                            Confirm Voice Command:{" "}
+                            <span className="font-mono">
+                              {pendingCommand.label || pendingCommand.commandId}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Heard: &ldquo;{pendingCommand.transcript}&rdquo;
+                            {pendingCommand.reason ? ` (${pendingCommand.reason})` : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const id = pendingCommand.confirmId;
+                            setPendingCommand(null);
+                            await window.electronAPI?.confirmPendingCommand?.(true, id);
+                          }}
+                          className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const id = pendingCommand.confirmId;
+                            setPendingCommand(null);
+                            await window.electronAPI?.confirmPendingCommand?.(false, id);
+                          }}
+                          className="rounded-md bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {agentStatus && agentStatus.status === "cloud_consent_required" && (
+                  <div className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                        <div className="space-y-1">
+                          <div className="font-semibold text-foreground">
+                            Cloud AI Consent Required
+                          </div>
+                          <p className="text-[11px] text-muted-foreground">
+                            Local VLM is unavailable. Approve sending this task to external
+                            endpoint{" "}
+                            <span className="font-mono text-foreground">
+                              {agentStatus.endpoint || "configured cloud AI"}
+                            </span>
+                            ?
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {agentStatus.hasScreenshot !== false
+                              ? "Notice: A screen screenshot and UI context will be transmitted externally for this task only."
+                              : "Notice: Task context will be transmitted externally for this task only."}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void window.electronAPI?.agentConfirmCloudConsent?.(true, {
+                              runId: agentStatus.runId,
+                            })
+                          }
+                          className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void window.electronAPI?.agentConfirmCloudConsent?.(false, {
+                              runId: agentStatus.runId,
+                            })
+                          }
+                          className="rounded-md bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {agentStatus && agentStatus.status !== "cloud_consent_required" && (
                   <div className="mt-2 flex items-center justify-between rounded-lg border border-border/50 bg-card/30 px-3 py-1.5 text-[11px] text-muted-foreground">
                     <span>
                       [{agentStatus.status}]{" "}

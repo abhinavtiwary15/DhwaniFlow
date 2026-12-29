@@ -27,12 +27,20 @@ function registerAgentIpc({
     const agentMode = databaseManager?.getSetting?.("agentMode") || "tutor";
     const vlmEndpoint = databaseManager?.getSetting?.("vlmEndpoint") || "http://127.0.0.1:11434";
     const vlmModel = databaseManager?.getSetting?.("vlmModel") || "";
+    const cloudEndpoint = databaseManager?.getSetting?.("cloudEndpoint") || "";
+    const cloudApiKey = databaseManager?.getSetting?.("cloudApiKey") || "";
+    const cloudModel = databaseManager?.getSetting?.("cloudModel") || "";
+    const useCloudFallback = Boolean(databaseManager?.getSetting?.("useCloudFallback"));
 
     return agentLoop.run({
       goal: goal.trim(),
       agentMode,
       vlmEndpoint,
       vlmModel,
+      cloudEndpoint,
+      cloudApiKey,
+      cloudModel,
+      useCloudFallback,
       onUpdate: (payload) => {
         if (windowManager && typeof windowManager.sendToControlPanel === "function") {
           windowManager.sendToControlPanel("agent-step-update", payload);
@@ -52,6 +60,11 @@ function registerAgentIpc({
   ipcMain.handle("agent:confirm-step", async (event, approved, token) => {
     validateSender(event);
     return { ok: agentLoop.confirmStep(Boolean(approved), token) };
+  });
+
+  ipcMain.handle("agent:confirm-cloud-consent", async (event, approved, token) => {
+    validateSender(event);
+    return { ok: agentLoop.confirmCloudConsent(Boolean(approved), token) };
   });
 
   ipcMain.handle("agent:get-status", async (event) => {

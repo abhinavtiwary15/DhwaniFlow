@@ -279,6 +279,9 @@ class IPCHandlers {
     ipcMain.handle("cancel-voice-command", () => ({
       cancelled: commandHandler.cancelPending(),
     }));
+    ipcMain.handle("confirm-voice-command", (_event, approved, confirmId) => ({
+      confirmed: commandHandler.confirmPending(Boolean(approved), confirmId),
+    }));
     ipcMain.handle("get-command-history", () => commandHandler.getHistory());
     ipcMain.handle("clear-command-history", () => commandHandler.clearHistory());
     ipcMain.handle("get-command-keyterms", () => getCommandKeyterms());

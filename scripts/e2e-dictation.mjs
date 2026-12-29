@@ -881,7 +881,7 @@ process.stdout.write(data.transcript || "");
 
     const testCommands = [
       { transcript: "naya tab kholo", expectedId: "new_tab" },
-      { transcript: "tab band karo", expectedId: "close_tab" },
+      { transcript: "tab band karo", expectedId: "close_tab", requiresConfirm: true },
       { transcript: "agla tab", expectedId: "next_tab" },
       { transcript: "pichhla tab", expectedId: "previous_tab" },
       { transcript: "minimize karo", expectedId: "minimize" },
@@ -898,7 +898,7 @@ process.stdout.write(data.transcript || "");
     ];
 
     for (let i = 0; i < testCommands.length; i++) {
-      const { transcript, expectedId, expectedParam } = testCommands[i];
+      const { transcript, expectedId, expectedParam, requiresConfirm } = testCommands[i];
       console.log(`[E2E] [Command ${i + 1}/${testCommands.length}] Testing '${transcript}' -> '${expectedId}'...`);
       fakeServer.transcript = transcript;
       fs.writeFileSync(executorSinkPath, "");
@@ -909,7 +909,31 @@ process.stdout.write(data.transcript || "");
       // Trigger command mode stop
       await mainSession.eval(`globalThis.__dhwaniflowWindowManager.sendToggleCommand(); true;`);
 
-      // Wait up to 5s for countdown (800ms) + execution
+      if (requiresConfirm) {
+        // Verify consequential command does not auto-execute before affirmative confirmation
+        await delay(1200);
+        const preApproveSink = fs.existsSync(executorSinkPath)
+          ? fs.readFileSync(executorSinkPath, "utf8").trim()
+          : "";
+        if (preApproveSink.length > 0) {
+          throw new Error(
+            `Command ${i + 1} (${transcript}): Executed '${expectedId}' before affirmative confirmation!`
+          );
+        }
+        let confirmed = false;
+        for (let c = 0; c < 10; c++) {
+          confirmed = await panelSession.eval(`window.electronAPI.confirmPendingCommand(true)`);
+          if (confirmed) break;
+          await delay(250);
+        }
+        if (!confirmed) {
+          throw new Error(
+            `Command ${i + 1} (${transcript}): No pending confirmation found to approve`
+          );
+        }
+      }
+
+      // Wait up to 5s for execution
       let executedRecord = null;
       for (let w = 0; w < 20; w++) {
         await delay(250);
@@ -1005,16 +1029,20 @@ process.stdout.write(data.transcript || "");
 
     // In-Flight Cancellation Check
     console.log("[E2E] Testing in-flight cancellation via cancelVoiceCommand()...");
-    fakeServer.transcript = "naya tab kholo";
+    fakeServer.transcript = "tab band karo";
     fs.writeFileSync(executorSinkPath, "");
     await mainSession.eval(`globalThis.__dhwaniflowWindowManager.sendToggleCommand(); true;`);
     await delay(1200);
     await mainSession.eval(`globalThis.__dhwaniflowWindowManager.sendToggleCommand(); true;`);
-    // During 800ms countdown, cancel it
-    await delay(200);
-    const didCancel = await panelSession.eval(`window.electronAPI.cancelVoiceCommand()`);
-    if (!didCancel) {
-      throw new Error("cancelVoiceCommand() returned false during pending countdown");
+    // Wait for pending confirmation to be queued, then cancel it
+    let didCancel = null;
+    for (let c = 0; c < 10; c++) {
+      await delay(250);
+      didCancel = await panelSession.eval(`window.electronAPI.cancelVoiceCommand()`);
+      if (didCancel?.cancelled) break;
+    }
+    if (!didCancel?.cancelled) {
+      throw new Error(`cancelVoiceCommand() did not cancel pending command: ${JSON.stringify(didCancel)}`);
     }
     await delay(1000);
     const cancelSinkContent = fs.readFileSync(executorSinkPath, "utf8").trim();

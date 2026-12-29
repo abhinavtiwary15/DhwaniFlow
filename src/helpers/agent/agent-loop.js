@@ -5,7 +5,7 @@ const { app, screen } = require("electron");
 const { observeScreen } = require("./screen-observer");
 const { planNextAction } = require("./vlm-client");
 const { evaluateActionSafety } = require("./safety-policy");
-const { parseCommand } = require("../commands");
+const { routeDecision, resolveInferenceTarget } = require("./smart-router");
 const { executeAction } = require("../commands/executor");
 const { commandHandler } = require("../commands/handler");
 
@@ -143,6 +143,7 @@ class SkydiveAgentLoop {
     this.deps = deps;
     this.activeRun = null;
     this.pendingConfirmation = null;
+    this.pendingCloudConsent = null;
   }
 
   isRunning() {
@@ -159,6 +160,10 @@ class SkydiveAgentLoop {
     if (this.pendingConfirmation) {
       this.pendingConfirmation.resolve(false);
       this.pendingConfirmation = null;
+    }
+    if (this.pendingCloudConsent) {
+      this.pendingCloudConsent.resolve(false);
+      this.pendingCloudConsent = null;
     }
     if (this.activeRun) {
       this.activeRun.controller.abort(new Error(reason));
@@ -189,12 +194,37 @@ class SkydiveAgentLoop {
     });
   }
 
+  confirmCloudConsent(approved, token) {
+    if (!this.pendingCloudConsent) return false;
+    if (token !== undefined && token !== null) {
+      if (typeof token !== "object") return false;
+      if (token.runId !== undefined && token.runId !== this.pendingCloudConsent.runId) {
+        return false;
+      }
+    }
+    this.pendingCloudConsent.resolve(Boolean(approved));
+    this.pendingCloudConsent = null;
+    return true;
+  }
+
+  _waitForCloudConsent(runId) {
+    return new Promise((resolve) => {
+      this.pendingCloudConsent = { resolve, runId };
+    });
+  }
+
   async run({
     goal,
     maxSteps = 15,
     agentMode = "tutor",
     vlmEndpoint = "http://127.0.0.1:11434",
     vlmModel = "",
+    cloudEndpoint = "",
+    cloudApiKey = "",
+    cloudModel = "",
+    useCloudFallback = false,
+    localAvailable = true,
+    cloudConsentGranted = false,
     onUpdate,
     observe = observeScreen,
     plan = planNextAction,
@@ -214,45 +244,54 @@ class SkydiveAgentLoop {
     };
 
     try {
-      // 1. Local Fast-Path (<50ms deterministic command tier, inspired by ZeroDrag/opensky)
-      if (agentMode === "active") {
-        const fastMatch = parseCommand(goal);
-        if (
-          !fastMatch?.unknown &&
-          !fastMatch?.blocked &&
-          fastMatch?.commandId &&
-          fastMatch.confidence >= 0.85
-        ) {
-          emit({ status: "fast_path", message: `Fast-path: ${fastMatch.commandId}` });
-          const cmd = { commandId: fastMatch.commandId, params: fastMatch.params || {} };
-          const fastRes =
-            typeof this.deps.executeCommand === "function"
-              ? await this.deps.executeCommand(cmd)
-              : await executeAction(cmd, {
-                  clipboardManager: this.deps.clipboardManager,
-                  signal: controller.signal,
-                });
-          if (typeof commandHandler?._remember === "function") {
-            commandHandler._remember({
-              text: goal,
-              commandId: fastMatch.commandId,
-              status: fastRes?.success ? "executed" : "failed",
-              error: fastRes?.error,
-            });
-          }
-          if (fastRes?.success) {
-            emit({ status: "done", summary: `Executed local command: ${fastMatch.commandId}` });
-            return {
-              status: "done",
-              runId,
-              fastPath: true,
-              summary: fastMatch.commandId,
-              steps: 1,
-            };
-          }
+      // 1. Smart Router Tier 1: Local Fast-Path (<50ms deterministic command tier)
+      const initialRoute = routeDecision({
+        goal,
+        agentMode,
+        vlmEndpoint,
+        vlmModel,
+        cloudEndpoint,
+        cloudApiKey,
+        cloudModel,
+        useCloudFallback,
+        localAvailable,
+        cloudConsentGranted: false,
+        runId,
+      });
+
+      if (initialRoute.tier === 1 && initialRoute.target === "local_command") {
+        const fastMatch = initialRoute.command;
+        emit({ status: "fast_path", message: `Fast-path: ${fastMatch.commandId}` });
+        const cmd = { commandId: fastMatch.commandId, params: fastMatch.params || {} };
+        const fastRes =
+          typeof this.deps.executeCommand === "function"
+            ? await this.deps.executeCommand(cmd)
+            : await executeAction(cmd, {
+                clipboardManager: this.deps.clipboardManager,
+                signal: controller.signal,
+              });
+        if (typeof commandHandler?._remember === "function") {
+          commandHandler._remember({
+            text: goal,
+            commandId: fastMatch.commandId,
+            status: fastRes?.success ? "executed" : "failed",
+            error: fastRes?.error,
+          });
+        }
+        if (fastRes?.success) {
+          emit({ status: "done", summary: `Executed local command: ${fastMatch.commandId}` });
+          return {
+            status: "done",
+            runId,
+            fastPath: true,
+            summary: fastMatch.commandId,
+            steps: 1,
+          };
         }
       }
 
+      let taskCloudConsent = Boolean(cloudConsentGranted);
+      let isLocalAvailable = localAvailable !== false;
       let lastCursor = safeCursorPoint();
 
       for (let step = 1; step <= maxSteps; step++) {
@@ -276,15 +315,123 @@ class SkydiveAgentLoop {
         const observation = await observe();
         if (controller.signal.aborted) break;
 
-        emit({ status: "planning", step, message: `Step ${step}: Thinking (${vlmModel || "local"})...` });
-        const action = await plan({
-          goal,
-          observation,
-          history,
-          endpoint: vlmEndpoint,
-          model: vlmModel,
-          signal: controller.signal,
+        let target = resolveInferenceTarget({
+          vlmEndpoint,
+          vlmModel,
+          cloudEndpoint,
+          cloudApiKey,
+          cloudModel,
+          useCloudFallback,
+          localAvailable: isLocalAvailable,
+          cloudConsentGranted: taskCloudConsent,
+          runId,
         });
+
+        const obtainCloudConsentIfNeeded = async () => {
+          if (!target.requiresConsent) return true;
+          const consentPromise = this._waitForCloudConsent(runId);
+          emit({
+            status: "cloud_consent_required",
+            step,
+            endpoint: target.endpoint,
+            hasScreenshot: Boolean(observation?.screenshotBase64),
+            message: "Cloud AI fallback requires explicit user consent before transmitting screen context.",
+          });
+          const approved = await consentPromise;
+          if (!approved || controller.signal.aborted) {
+            emit({
+              status: "cancelled",
+              step,
+              message: "Cloud AI consent declined or cancelled; no external data transmitted.",
+            });
+            return false;
+          }
+          taskCloudConsent = true;
+          target = resolveInferenceTarget({
+            vlmEndpoint,
+            vlmModel,
+            cloudEndpoint,
+            cloudApiKey,
+            cloudModel,
+            useCloudFallback,
+            localAvailable: isLocalAvailable,
+            cloudConsentGranted: true,
+            runId,
+          });
+          return true;
+        };
+
+        if (!(await obtainCloudConsentIfNeeded())) {
+          return { status: "cancelled", runId, reason: "cloud_consent_declined", steps: history.length };
+        }
+
+        if (target.target === "unavailable") {
+          emit({ status: "failed", step, error: target.reason });
+          return { status: "failed", reason: target.reason, steps: history.length };
+        }
+
+        emit({
+          status: "planning",
+          step,
+          tier: target.tier,
+          endpoint: target.endpoint,
+          message: `Step ${step}: Thinking (${target.model || "local"})...`,
+        });
+
+        let action;
+        try {
+          action = await plan({
+            goal,
+            observation,
+            history,
+            endpoint: target.endpoint,
+            model: target.model,
+            apiKey: target.apiKey,
+            allowCloud: target.allowCloud,
+            signal: controller.signal,
+          });
+        } catch (planErr) {
+          if (target.tier === 2 && cloudEndpoint && !controller.signal.aborted) {
+            isLocalAvailable = false;
+            target = resolveInferenceTarget({
+              vlmEndpoint,
+              vlmModel,
+              cloudEndpoint,
+              cloudApiKey,
+              cloudModel,
+              useCloudFallback: true,
+              localAvailable: false,
+              cloudConsentGranted: taskCloudConsent,
+              runId,
+            });
+            if (!(await obtainCloudConsentIfNeeded())) {
+              return { status: "cancelled", runId, reason: "cloud_consent_declined", steps: history.length };
+            }
+            if (target.target === "cloud_vlm") {
+              emit({
+                status: "planning",
+                step,
+                tier: target.tier,
+                endpoint: target.endpoint,
+                message: `Step ${step}: Retrying with consented cloud VLM (${target.model || "cloud"})...`,
+              });
+              action = await plan({
+                goal,
+                observation,
+                history,
+                endpoint: target.endpoint,
+                model: target.model,
+                apiKey: target.apiKey,
+                allowCloud: target.allowCloud,
+                signal: controller.signal,
+              });
+            } else {
+              throw planErr;
+            }
+          } else {
+            throw planErr;
+          }
+        }
 
         if (action.action === "done") {
           emit({ status: "done", step, summary: action.summary });
@@ -370,6 +517,7 @@ class SkydiveAgentLoop {
     } finally {
       this.activeRun = null;
       this.pendingConfirmation = null;
+      this.pendingCloudConsent = null;
     }
   }
 }

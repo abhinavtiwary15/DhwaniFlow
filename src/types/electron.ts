@@ -226,6 +226,10 @@ declare global {
       getCommandHotkey?: () => Promise<string>;
       executeVoiceCommand?: (transcript: string) => Promise<any>;
       cancelVoiceCommand?: () => Promise<boolean>;
+      confirmPendingCommand?: (
+        approved: boolean,
+        confirmId?: string
+      ) => Promise<{ confirmed: boolean }>;
       getCommandHistory?: () => Promise<
         Array<{
           id: number;
@@ -245,8 +249,21 @@ declare global {
             state: string;
             text: string;
             durationMs?: number;
+            confirmId?: string;
+            commandId?: string;
+            params?: Record<string, any>;
           } | null
         ) => void
+      ) => () => void;
+      onCommandConfirmRequired?: (
+        callback: (payload: {
+          confirmId: string;
+          commandId: string;
+          params?: Record<string, any>;
+          transcript: string;
+          reason?: string;
+          label?: string;
+        }) => void
       ) => () => void;
       onGlobeKeyPressed?: (callback: () => void) => () => void;
       onGlobeKeyReleased?: (callback: () => void) => () => void;
@@ -410,6 +427,10 @@ declare global {
       agentConfirmStep?: (
         approved: boolean,
         token?: { runId?: string; step?: number }
+      ) => Promise<{ ok: boolean }>;
+      agentConfirmCloudConsent?: (
+        approved: boolean,
+        token?: { runId?: string }
       ) => Promise<{ ok: boolean }>;
       agentGetStatus?: () => Promise<{
         running: boolean;
