@@ -5,5 +5,10 @@ export const isControlPanelWindow = (): boolean => {
   return new URLSearchParams(window.location.search).get("panel") === "true";
 };
 
+export const isGuideOverlayWindow = (): boolean => {
+  if (typeof window === "undefined") return false;
+  return window.location.search.includes("guide=true");
+};
+
 export const isDictationPanelWindow = (): boolean =>
-  typeof window !== "undefined" && !isControlPanelWindow();
+  typeof window !== "undefined" && !isControlPanelWindow() && !isGuideOverlayWindow();

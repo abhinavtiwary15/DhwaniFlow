@@ -421,6 +421,15 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                         </button>
                       </div>
                     )}
+                    {agentStatus.status === "tutor_suggestion" && (
+                      <button
+                        type="button"
+                        onClick={() => void (window.electronAPI as any)?.agentHideGuide?.()}
+                        className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted/80"
+                      >
+                        Clear Guide
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
