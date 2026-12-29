@@ -56,6 +56,9 @@ class DevServerManager {
 
   static getAppUrl(isControlPanel = false) {
     if (process.env.NODE_ENV === "development") {
+      if (isControlPanel === "guide") {
+        return `${DEV_SERVER_URL}?guide=true`;
+      }
       return isControlPanel ? `${DEV_SERVER_URL}?panel=true` : DEV_SERVER_URL;
     } else {
       // For production, return null - caller should use loadFile() instead
@@ -66,7 +69,7 @@ class DevServerManager {
   /**
    * Get the path to the index.html file for production builds.
    * In Electron 36+, loadFile() is preferred over loadURL() with file:// protocol.
-   * @param {boolean} isControlPanel - Whether this is for the control panel
+   * @param {boolean | string} isControlPanel - Whether this is for the control panel (or "guide")
    * @returns {{ path: string, query: object } | null} - Path info for loadFile() or null for dev
    */
   static getAppFilePath(isControlPanel = false) {
@@ -81,9 +84,16 @@ class DevServerManager {
     const appPath = app.getAppPath();
     const htmlPath = path.join(appPath, "src", "dist", "index.html");
 
+    let query = {};
+    if (isControlPanel === "guide") {
+      query = { guide: "true" };
+    } else if (isControlPanel) {
+      query = { panel: "true" };
+    }
+
     return {
       path: htmlPath,
-      query: isControlPanel ? { panel: "true" } : {},
+      query,
     };
   }
 }

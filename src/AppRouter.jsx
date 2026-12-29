@@ -3,13 +3,21 @@ import { useTranslation } from "react-i18next";
 import App from "./App.jsx";
 import { useControlPanelWindowDrag } from "./hooks/useControlPanelWindowDrag";
 import { useTheme } from "./hooks/useTheme";
-import { isControlPanelWindow } from "./utils/windowContext.ts";
+import { isControlPanelWindow, isGuideOverlayWindow } from "./utils/windowContext.ts";
 
 const ControlPanel = React.lazy(() => import("./components/ControlPanel.tsx"));
+const GuideOverlay = React.lazy(() => import("./components/GuideOverlay.tsx"));
 const OnboardingFlow = React.lazy(() => import("./components/OnboardingFlow.tsx"));
 
 export default function AppRouter() {
   useTheme();
+  if (isGuideOverlayWindow()) {
+    return (
+      <Suspense fallback={null}>
+        <GuideOverlay />
+      </Suspense>
+    );
+  }
   return <MainApp />;
 }
 

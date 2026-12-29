@@ -4,12 +4,14 @@ require("node:test").after(() => ipcFixture.restore());
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const { SkydiveAgentLoop, executeAgentAction } = require("../../../src/helpers/agent/agent-loop");
+const { validateAndResolveAction } = require("../../../src/helpers/agent/action-schema");
 const { commandHandler } = require("../../../src/helpers/commands/handler");
 
 describe("SkydiveAgentLoop", () => {
   test("returns tutor_suggestion without executing in default tutor mode", async () => {
     const loop = new SkydiveAgentLoop();
     let executed = false;
+    const updates = [];
 
     const result = await loop.run({
       goal: "click the save button on screen",
@@ -19,27 +21,46 @@ describe("SkydiveAgentLoop", () => {
         windowTitle: "Editor",
         processName: "notepad",
         sensitiveContext: false,
-        elements: [{ id: 1, type: "Button", name: "Save", cx: 50, cy: 60 }],
+        elements: [{ id: 1, type: "Button", name: "Save", cx: 50, cy: 60, x: 25, y: 45, width: 50, height: 30 }],
         screenshotBase64: "",
         screenWidth: 1280,
         screenHeight: 720,
+        displayBounds: { x: 0, y: 0, width: 1280, height: 720 },
       }),
-      plan: async () => ({
-        action: "click",
-        elementId: 1,
-        targetName: "Save",
-        x: 50,
-        y: 60,
-        button: "left",
-      }),
+      plan: async ({ observation }) =>
+        validateAndResolveAction(
+          {
+            action: "click",
+            elementId: 1,
+            thought: "Click Save to persist the document",
+            button: "left",
+          },
+          observation.elements
+        ),
       execute: async () => {
         executed = true;
         return { success: true };
       },
+      onUpdate: (u) => updates.push(u),
     });
 
     assert.equal(result.status, "tutor_suggestion", `Unexpected reason: ${result.reason}`);
     assert.equal(executed, false);
+    const suggestionEvent = updates.find((u) => u.status === "tutor_suggestion");
+    assert.ok(suggestionEvent);
+    assert.deepEqual(result.annotation, {
+      runId: suggestionEvent.runId,
+      step: 1,
+      action: "click",
+      targetBounds: { x: 25, y: 45, width: 50, height: 30 },
+      x: 50,
+      y: 60,
+      label: "Save",
+      stepCue: "Click Save to persist the document",
+      displayBounds: { x: 0, y: 0, width: 1280, height: 720 },
+      windowTitle: "Editor",
+    });
+    assert.deepEqual(suggestionEvent.annotation, result.annotation);
   });
 
   test("executes multi-step plan to completion in active mode and attaches post-action verification", async () => {

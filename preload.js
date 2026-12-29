@@ -252,8 +252,13 @@ contextBridge.exposeInMainWorld("electronAPI", {
   agentConfirmCloudConsent: (approved, token) =>
     ipcRenderer.invoke("agent:confirm-cloud-consent", approved, token),
   agentGetStatus: () => ipcRenderer.invoke("agent:get-status"),
+  agentHideGuide: () => ipcRenderer.invoke("agent:hide-guide"),
   onAgentStepUpdate: registerListener(
     "agent-step-update",
+    (callback) => (_event, payload) => callback(payload)
+  ),
+  onGuideAnnotationUpdate: registerListener(
+    "guide-annotation-update",
     (callback) => (_event, payload) => callback(payload)
   ),
   // Logging & Platform

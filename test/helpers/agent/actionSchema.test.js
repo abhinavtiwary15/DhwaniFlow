@@ -35,4 +35,24 @@ describe("action-schema", () => {
     assert.throws(() => validateAndResolveAction({ action: "click", x: -16385, y: 50 }));
     assert.throws(() => validateAndResolveAction({ action: "click", x: 50, y: 16385 }));
   });
+
+  test("preserves UIA element targetBounds and falls back to 48x32 box for raw coordinates", () => {
+    const elementsWithExplicitBounds = [
+      { id: 1, name: "Submit", isPassword: false, cx: 420, cy: 180, x: 380, y: 165, width: 80, height: 30 },
+      { id: 2, name: "Cancel", isPassword: false, cx: 200, cy: 100, width: 60, height: 24 },
+      { id: 3, name: "NoSize", isPassword: false, cx: 100, cy: 50 },
+    ];
+
+    const explicit = validateAndResolveAction({ action: "click", elementId: 1 }, elementsWithExplicitBounds);
+    assert.deepEqual(explicit.targetBounds, { x: 380, y: 165, width: 80, height: 30 });
+
+    const centeredFromSize = validateAndResolveAction({ action: "click", elementId: 2 }, elementsWithExplicitBounds);
+    assert.deepEqual(centeredFromSize.targetBounds, { x: 170, y: 88, width: 60, height: 24 });
+
+    const elementWithoutSize = validateAndResolveAction({ action: "click", elementId: 3 }, elementsWithExplicitBounds);
+    assert.deepEqual(elementWithoutSize.targetBounds, { x: 76, y: 34, width: 48, height: 32 });
+
+    const rawCoords = validateAndResolveAction({ action: "click", x: 300, y: 200 });
+    assert.deepEqual(rawCoords.targetBounds, { x: 276, y: 184, width: 48, height: 32 });
+  });
 });

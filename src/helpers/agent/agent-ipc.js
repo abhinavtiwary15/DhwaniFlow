@@ -48,6 +48,17 @@ function registerAgentIpc({
         if (windowManager?.mainWindow && !windowManager.mainWindow.isDestroyed?.()) {
           windowManager.mainWindow.webContents.send("agent-step-update", payload);
         }
+        if (payload?.status === "tutor_suggestion" && payload?.annotation) {
+          windowManager?.showGuideOverlay?.(payload.annotation);
+        } else if (
+          payload?.status === "cancelled" ||
+          payload?.status === "done" ||
+          payload?.status === "failed" ||
+          payload?.status === "blocked" ||
+          payload?.status === "executing"
+        ) {
+          windowManager?.hideGuideOverlay?.();
+        }
       },
     });
   });
@@ -75,6 +86,12 @@ function registerAgentIpc({
       vlmProvider: databaseManager?.getSetting?.("vlmProvider") || "ollama",
       vlmModel: databaseManager?.getSetting?.("vlmModel") || "",
     };
+  });
+
+  ipcMain.handle("agent:hide-guide", async (event) => {
+    validateSender(event);
+    windowManager?.hideGuideOverlay?.();
+    return { ok: true };
   });
 
   return agentLoop;
