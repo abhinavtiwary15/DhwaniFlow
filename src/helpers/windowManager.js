@@ -82,6 +82,10 @@ class WindowManager {
     this._agentDictationPillHorizontalDirection = "left";
     this._agentDictationPillScreenListener = null;
 
+    this.guideOverlayWindow = null;
+    this._guideOverlayReady = false;
+    this._pendingGuideAnnotation = null;
+
     this.tray = null;
     this.hotkeyManager = new HotkeyManager();
     this.dragManager = new DragManager();
@@ -106,6 +110,7 @@ class WindowManager {
     app.on("before-quit", () => {
       this.isQuitting = true;
       this.hotkeyManager.unregisterAll();
+      this.cleanup();
     });
   }
 
@@ -2181,6 +2186,98 @@ class WindowManager {
     if (process.platform !== "darwin") return;
     if (clickThrough) pillWindow.setIgnoreMouseEvents(true, { forward: true });
     else pillWindow.setIgnoreMouseEvents(false);
+  }
+
+  showGuideOverlay(annotation) {
+    const path = require("path");
+    const bounds = annotation?.displayBounds || screen.getPrimaryDisplay().bounds;
+    const payload = { visible: true, ...(annotation || {}) };
+    this._pendingGuideAnnotation = payload;
+
+    let win = this.guideOverlayWindow;
+    if (!win || win.isDestroyed()) {
+      win = new BrowserWindow({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        frame: false,
+        transparent: true,
+        alwaysOnTop: true,
+        focusable: false,
+        skipTaskbar: true,
+        hasShadow: false,
+        resizable: false,
+        show: false,
+        webPreferences: {
+          preload: path.join(__dirname, "..", "..", "preload.js"),
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          backgroundThrottling: false,
+        },
+      });
+      this.guideOverlayWindow = win;
+      this._guideOverlayReady = false;
+
+      win.setAlwaysOnTop?.(true, "screen-saver");
+      win.setIgnoreMouseEvents?.(true, { forward: true });
+
+      win.on("closed", () => {
+        if (this.guideOverlayWindow !== win) return;
+        this.guideOverlayWindow = null;
+        this._guideOverlayReady = false;
+        this._pendingGuideAnnotation = null;
+      });
+
+      win.webContents.on("did-finish-load", () => {
+        if (this.guideOverlayWindow !== win || win.isDestroyed()) return;
+        this._guideOverlayReady = true;
+        if (this._pendingGuideAnnotation) {
+          win.webContents.send("guide-annotation-update", this._pendingGuideAnnotation);
+          if (this._pendingGuideAnnotation.visible) {
+            win.setIgnoreMouseEvents?.(true, { forward: true });
+            win.showInactive?.();
+          }
+        }
+      });
+
+      void Promise.resolve(this.loadWindowContent(win, "guide")).catch((error) => {
+        debugLogger.warn("Failed to load guide overlay", { error: error?.message }, "window");
+        if (!win.isDestroyed()) win.close();
+      });
+      return;
+    }
+
+    win.setBounds?.(bounds);
+    win.setAlwaysOnTop?.(true, "screen-saver");
+    win.setIgnoreMouseEvents?.(true, { forward: true });
+
+    if (this._guideOverlayReady || !win.webContents.isLoading?.()) {
+      this._guideOverlayReady = true;
+      win.webContents.send("guide-annotation-update", payload);
+      win.showInactive?.();
+    }
+  }
+
+  hideGuideOverlay() {
+    this._pendingGuideAnnotation = null;
+    const win = this.guideOverlayWindow;
+    if (!win || win.isDestroyed()) return;
+    if (this._guideOverlayReady || !win.webContents.isLoading?.()) {
+      win.webContents.send("guide-annotation-update", { visible: false });
+    }
+    win.hide?.();
+  }
+
+  cleanup() {
+    const guideWin = this.guideOverlayWindow;
+    this.guideOverlayWindow = null;
+    this._guideOverlayReady = false;
+    this._pendingGuideAnnotation = null;
+    if (guideWin && !guideWin.isDestroyed()) {
+      guideWin.close();
+    }
   }
 
   isDictationPanelVisible() {

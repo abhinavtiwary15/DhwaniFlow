@@ -438,7 +438,9 @@ declare global {
         vlmProvider: string;
         vlmModel: string;
       }>;
+      agentHideGuide?: () => Promise<{ ok: boolean }>;
       onAgentStepUpdate?: (callback: (payload: any) => void) => () => void;
+      onGuideAnnotationUpdate?: (callback: (payload: any) => void) => () => void;
 
       // Logging
       getLogLevel?: () => Promise<string>;
