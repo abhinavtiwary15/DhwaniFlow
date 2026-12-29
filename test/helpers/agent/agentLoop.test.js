@@ -149,7 +149,6 @@ describe("SkydiveAgentLoop", () => {
   test("enforces runId and step tokens in confirmStep and cancel", async () => {
     const loop = new SkydiveAgentLoop();
     let activeRunId = null;
-    let confirmPromise;
 
     const runPromise = loop.run({
       goal: "type secret",
@@ -241,5 +240,166 @@ describe("SkydiveAgentLoop", () => {
 
     const res3 = await run3;
     assert.equal(res3.status, "cancelled");
+  });
+
+  test("emits cloud_consent_required and proceeds only after confirmCloudConsent approval", async () => {
+    const loop = new SkydiveAgentLoop();
+    const updates = [];
+    let planCallArgs = null;
+
+    const result = await loop.run({
+      goal: "click the submit button",
+      agentMode: "active",
+      vlmEndpoint: "http://127.0.0.1:11434",
+      vlmModel: "qwen2.5vl:7b",
+      cloudEndpoint: "https://api.openai.com/v1",
+      cloudApiKey: "sk-cloud-123",
+      cloudModel: "gpt-4o",
+      localAvailable: false,
+      observe: async () => ({
+        windowTitle: "Web App",
+        processName: "chrome",
+        sensitiveContext: false,
+        elements: [{ id: 1, type: "Button", name: "Submit", cx: 100, cy: 200 }],
+        screenshotBase64: "ZmFrZS1zY3JlZW5zaG90",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async (args) => {
+        planCallArgs = args;
+        return { action: "done", summary: "Completed via consented cloud" };
+      },
+      onUpdate: (u) => {
+        updates.push(u);
+        if (u.status === "cloud_consent_required") {
+          assert.equal(u.endpoint, "https://api.openai.com/v1");
+          assert.equal(u.hasScreenshot, true);
+          assert.equal(loop.confirmCloudConsent(true, { runId: "wrong-run" }), false);
+          assert.equal(loop.confirmCloudConsent(true, { runId: u.runId }), true);
+        }
+      },
+    });
+
+    assert.equal(result.status, "done");
+    assert.equal(planCallArgs.endpoint, "https://api.openai.com/v1");
+    assert.equal(planCallArgs.model, "gpt-4o");
+    assert.equal(planCallArgs.apiKey, "sk-cloud-123");
+    assert.equal(planCallArgs.allowCloud, true);
+    assert.ok(updates.some((u) => u.status === "cloud_consent_required"));
+  });
+
+  test("aborts safely without external transmission when cloud_consent_required is declined", async () => {
+    const loop = new SkydiveAgentLoop();
+    let planCalled = false;
+
+    const result = await loop.run({
+      goal: "click the submit button",
+      agentMode: "active",
+      vlmEndpoint: "http://127.0.0.1:11434",
+      vlmModel: "qwen2.5vl:7b",
+      cloudEndpoint: "https://api.openai.com/v1",
+      cloudModel: "gpt-4o",
+      useCloudFallback: true,
+      observe: async () => ({
+        windowTitle: "Web App",
+        processName: "chrome",
+        sensitiveContext: false,
+        elements: [],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async () => {
+        planCalled = true;
+        return { action: "done", summary: "Should not run" };
+      },
+      onUpdate: (u) => {
+        if (u.status === "cloud_consent_required") {
+          assert.equal(loop.confirmCloudConsent(false, { runId: u.runId }), true);
+        }
+      },
+    });
+
+    assert.equal(result.status, "cancelled");
+    assert.equal(result.reason, "cloud_consent_declined");
+    assert.equal(planCalled, false);
+  });
+
+  test("Interactive Copilot Milestone: open app -> locate UIA control -> draft text -> pause before Enter -> confirm", async () => {
+    const executedActions = [];
+    const launchedApps = [];
+    const loop = new SkydiveAgentLoop({
+      executeCommand: async (cmd) => {
+        launchedApps.push(cmd);
+        return { success: true };
+      },
+    });
+
+    let stepCalls = 0;
+    let sawConfirmPause = false;
+    const updates = [];
+
+    const result = await loop.run({
+      goal: "draft a quick update in notepad and submit it",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        windowTitle: stepCalls === 0 ? "Desktop" : "Untitled - Notepad",
+        processName: stepCalls === 0 ? "explorer" : "notepad",
+        sensitiveContext: false,
+        elements:
+          stepCalls === 0
+            ? []
+            : [{ id: 1, type: "Edit", name: "Text Editor", cx: 400, cy: 300 }],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async () => {
+        stepCalls += 1;
+        if (stepCalls === 1) {
+          return { action: "launch_app", appName: "notepad" };
+        }
+        if (stepCalls === 2) {
+          return { action: "click", elementId: 1, targetName: "Text Editor", x: 400, y: 300, button: "left" };
+        }
+        if (stepCalls === 3) {
+          return { action: "type", text: "Hello team, build is green.", pressEnter: true };
+        }
+        return { action: "done", summary: "Drafted and submitted message in Notepad" };
+      },
+      execute: async (action) => {
+        if (action.action === "launch_app") {
+          const res = await executeAgentAction(action, {
+            executeCommand: async (cmd) => {
+              launchedApps.push(cmd);
+              return { success: true };
+            },
+          });
+          executedActions.push(action.action);
+          return res;
+        }
+        executedActions.push(action.action);
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        updates.push(u);
+        if (u.status === "confirm_required") {
+          sawConfirmPause = true;
+          assert.equal(u.action.action, "type");
+          assert.equal(u.action.pressEnter, true);
+          // Verify type has NOT executed before confirmation
+          assert.deepEqual(executedActions, ["launch_app", "click"]);
+          assert.equal(loop.confirmStep(true, { runId: u.runId, step: u.step }), true);
+        }
+      },
+    });
+
+    assert.equal(result.status, "done");
+    assert.equal(result.steps, 3);
+    assert.equal(sawConfirmPause, true);
+    assert.deepEqual(launchedApps, [{ commandId: "open_app", params: { appKey: "notepad" } }]);
+    assert.deepEqual(executedActions, ["launch_app", "click", "type"]);
+    assert.ok(updates.some((u) => u.status === "confirm_required"));
   });
 });

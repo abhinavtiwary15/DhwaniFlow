@@ -1,4 +1,5 @@
 const { validateAndResolveAction } = require("./action-schema");
+const { isLoopbackEndpoint } = require("./smart-router");
 
 function formatElementsSummary(elements = []) {
   if (!elements.length) return "No interactive UIA elements detected.";
@@ -44,17 +45,21 @@ async function planNextAction({
   history = [],
   endpoint = "http://127.0.0.1:11434",
   model,
+  apiKey = "",
+  allowCloud = false,
   timeoutMs = 30000,
   signal,
 }) {
   if (!model) {
-    throw new Error("No local VLM model selected. Configure one in Settings -> AI Agent.");
+    throw new Error("No VLM model selected. Configure one in Settings -> AI Agent.");
   }
 
   const url = resolveChatCompletionsUrl(endpoint);
-  const parsed = new URL(url);
-  if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
-    throw new Error("Local-first policy requires loopback VLM endpoint (127.0.0.1 or localhost)");
+  const isLocal = isLoopbackEndpoint(url);
+  if (!isLocal && allowCloud !== true) {
+    throw new Error(
+      "Local-first policy requires loopback VLM endpoint (127.0.0.1, localhost, or [::1]) unless cloud consent is granted"
+    );
   }
 
   const userParts = [
@@ -87,10 +92,15 @@ async function planNextAction({
   }
   const timer = setTimeout(() => controller.abort(new Error("VLM request timed out")), timeoutMs);
 
+  const headers = { "Content-Type": "application/json" };
+  if (typeof apiKey === "string" && apiKey.trim()) {
+    headers.Authorization = `Bearer ${apiKey.trim()}`;
+  }
+
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
         model,
         temperature: 0.1,
@@ -104,12 +114,12 @@ async function planNextAction({
     });
 
     if (!res.ok) {
-      throw new Error(`Local VLM returned HTTP ${res.status}`);
+      throw new Error(`${isLocal ? "Local" : "Cloud"} VLM returned HTTP ${res.status}`);
     }
     const data = await res.json();
     const content = data?.choices?.[0]?.message?.content;
     if (!content) {
-      throw new Error("Local VLM returned empty completion");
+      throw new Error(`${isLocal ? "Local" : "Cloud"} VLM returned empty completion`);
     }
     return validateAndResolveAction(content, observation.elements);
   } finally {
