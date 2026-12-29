@@ -1,6 +1,6 @@
 const { validateSender } = require("../ipc-security");
 const { discoverLocalRuntimes } = require("./model-discovery");
-const { SkydiveAgentLoop } = require("./agent-loop");
+const { AgentTaskManager } = require("./task-manager");
 const { listTaskSessions } = require("./task-store");
 
 function registerAgentIpc({
@@ -9,7 +9,7 @@ function registerAgentIpc({
   windowManager,
   clipboardManager,
 } = {}) {
-  const agentLoop = new SkydiveAgentLoop({ clipboardManager });
+  const taskManager = new AgentTaskManager({ clipboardManager });
 
   ipcMain.handle("agent:discover-models", async (event) => {
     validateSender(event);
@@ -20,8 +20,23 @@ function registerAgentIpc({
     });
   });
 
-  ipcMain.handle("agent:run", async (event, goal) => {
+  ipcMain.handle("agent:run", async (event, input) => {
     validateSender(event);
+    let goal;
+    let executionMode = "foreground";
+    if (typeof input === "string") {
+      goal = input;
+    } else if (input && typeof input === "object") {
+      goal = input.goal;
+      if (input.executionMode !== undefined) {
+        if (input.executionMode !== "foreground" && input.executionMode !== "background") {
+          throw new Error("Invalid executionMode");
+        }
+        executionMode = input.executionMode;
+      }
+    } else {
+      throw new Error("Invalid agent goal");
+    }
     if (typeof goal !== "string" || !goal.trim() || goal.length > 2000) {
       throw new Error("Invalid agent goal");
     }
@@ -33,8 +48,9 @@ function registerAgentIpc({
     const cloudModel = databaseManager?.getSetting?.("cloudModel") || "";
     const useCloudFallback = Boolean(databaseManager?.getSetting?.("useCloudFallback"));
 
-    return agentLoop.run({
+    return taskManager.startTask({
       goal: goal.trim(),
+      executionMode,
       agentMode,
       vlmEndpoint,
       vlmModel,
@@ -66,23 +82,30 @@ function registerAgentIpc({
 
   ipcMain.handle("agent:cancel", async (event, token) => {
     validateSender(event);
-    return { cancelled: agentLoop.cancel("Cancelled by user", token) };
+    const runId =
+      typeof token === "string"
+        ? token
+        : token && typeof token === "object"
+          ? token.runId
+          : undefined;
+    return { cancelled: taskManager.cancelTask(runId) };
   });
 
   ipcMain.handle("agent:confirm-step", async (event, approved, token) => {
     validateSender(event);
-    return { ok: agentLoop.confirmStep(Boolean(approved), token) };
+    return { ok: taskManager.confirmStep(Boolean(approved), token) };
   });
 
   ipcMain.handle("agent:confirm-cloud-consent", async (event, approved, token) => {
     validateSender(event);
-    return { ok: agentLoop.confirmCloudConsent(Boolean(approved), token) };
+    return { ok: taskManager.confirmCloudConsent(Boolean(approved), token) };
   });
 
   ipcMain.handle("agent:get-status", async (event) => {
     validateSender(event);
     return {
-      running: agentLoop.isRunning(),
+      running: taskManager.isAnyRunning(),
+      activeCount: taskManager.listActiveTasks().length,
       agentMode: databaseManager?.getSetting?.("agentMode") || "tutor",
       vlmProvider: databaseManager?.getSetting?.("vlmProvider") || "ollama",
       vlmModel: databaseManager?.getSetting?.("vlmModel") || "",
@@ -100,7 +123,12 @@ function registerAgentIpc({
     return listTaskSessions(limit);
   });
 
-  return agentLoop;
+  ipcMain.handle("agent:list-active", async (event) => {
+    validateSender(event);
+    return taskManager.listActiveTasks();
+  });
+
+  return taskManager;
 }
 
 module.exports = {
