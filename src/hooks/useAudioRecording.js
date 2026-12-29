@@ -4,7 +4,23 @@ import { getSettings } from "../stores/settingsStore";
 import { expandSnippets } from "../utils/snippets";
 import { playStartCue, playStopCue } from "../utils/dictationCues";
 
+function resolveVoiceDestination(target, fallback = "dictation") {
+  if (target === true) return "command";
+  if (target === "dictation" || target === "command" || target === "agent") return target;
+  if (
+    target &&
+    typeof target === "object" &&
+    (target.voiceDestination === "dictation" ||
+      target.voiceDestination === "command" ||
+      target.voiceDestination === "agent")
+  ) {
+    return target.voiceDestination;
+  }
+  return fallback === "command" || fallback === "agent" ? fallback : "dictation";
+}
+
 export function useAudioRecording(toast, options = {}) {
+  const registerGlobalHotkeys = options.registerGlobalHotkeys !== false;
   const [state, setState] = useState({
     isRecording: false,
     isProcessing: false,
@@ -12,10 +28,22 @@ export function useAudioRecording(toast, options = {}) {
     micCaptureStatus: "inactive",
   });
   const [transcript, setTranscript] = useState("");
+  const [voiceDestination, setVoiceDestinationState] = useState(() =>
+    resolveVoiceDestination(options.voiceDestination, "dictation")
+  );
   const manager = useRef(null);
+  const activeDestinationRef = useRef(
+    resolveVoiceDestination(options.voiceDestination, "dictation")
+  );
   const callbacks = useRef({ toast, options });
   callbacks.current = { toast, options };
   const cancellingRef = useRef(false);
+  const setVoiceDestination = useCallback((next) => {
+    const resolved = resolveVoiceDestination(next, "dictation");
+    activeDestinationRef.current = resolved;
+    setVoiceDestinationState(resolved);
+    return resolved;
+  }, []);
   const reportError = useCallback((error) => {
     const { options, toast } = callbacks.current;
     options.onDictationError?.(error);
@@ -40,12 +68,18 @@ export function useAudioRecording(toast, options = {}) {
   }, []);
 
   const startRecording = useCallback(
-    async (commandMode = false) => {
+    async (destinationOrCommandMode) => {
       const current = manager.current;
       if (!current || current.isRecording || current.isProcessing || current.isPreparing)
         return false;
       cancellingRef.current = false;
-      current.setCommandMode(commandMode === true);
+      const destination = resolveVoiceDestination(
+        destinationOrCommandMode,
+        callbacks.current.options.voiceDestination ?? activeDestinationRef.current
+      );
+      activeDestinationRef.current = destination;
+      setVoiceDestinationState(destination);
+      current.setCommandMode(destination === "command");
       callbacks.current.options.dismissDictationError?.();
       setTranscript("");
       const started = await current.startRecording();
@@ -89,11 +123,11 @@ export function useAudioRecording(toast, options = {}) {
     window.electronAPI.cancelVoiceCommand().catch(() => {});
   }, []);
   const toggleListening = useCallback(
-    async (commandMode = false) => {
+    async (destinationOrCommandMode) => {
       const current = manager.current;
       callbacks.current.options.onToggle?.();
       if (current?.isRecording || current?.isPreparing) return stopRecording();
-      if (!current?.isProcessing) return startRecording(commandMode === true);
+      if (!current?.isProcessing) return startRecording(destinationOrCommandMode);
       return false;
     },
     [startRecording, stopRecording]
@@ -127,13 +161,22 @@ export function useAudioRecording(toast, options = {}) {
         }),
       onTranscriptionComplete: async (result) => {
         const settings = getSettings();
-        if (result.commandMode) {
+        const destination = result.commandMode ? "command" : activeDestinationRef.current;
+        if (destination === "command") {
           const execution = await window.electronAPI.executeVoiceCommand(result.text);
           if (!execution?.success && !execution?.unknown && !execution?.blocked)
             reportError({
               title: "Command not completed",
               description: "Check the target application and try again.",
             });
+          return;
+        }
+        if (destination === "agent") {
+          const goal = typeof result.text === "string" ? result.text.trim() : "";
+          if (!goal || cancellingRef.current) return;
+          setTranscript(goal);
+          callbacks.current.options.onAgentTranscript?.(goal);
+          await window.electronAPI?.agentRun?.(goal);
           return;
         }
         const text = expandSnippets(result.text, settings.snippets);
@@ -194,17 +237,19 @@ export function useAudioRecording(toast, options = {}) {
           reportError({ title: "Dictation failed", description: "Try again or check Settings." })
         );
       });
-    const unsubscribe = [
-      listen("onToggleDictation", () => toggleListening()),
-      listen("onToggleCommand", () => toggleListening(true)),
-      listen("onStartDictation", () => startRecording()),
-      listen("onStopDictation", stopRecording),
-      listen("onPrepareDictation", () => audio.prepareMicCapture()),
-      listen("onCancelDictationPreparation", () => audio.cancelPreparedMicCapture()),
-      listen("onCancelDictation", cancelRecording),
-      listen("onCancelHotkeyPressed", cancelRecording),
-      listen("onDictationForceStopped", stopRecording),
-    ];
+    const unsubscribe = registerGlobalHotkeys
+      ? [
+          listen("onToggleDictation", () => toggleListening("dictation")),
+          listen("onToggleCommand", () => toggleListening("command")),
+          listen("onStartDictation", () => startRecording("dictation")),
+          listen("onStopDictation", stopRecording),
+          listen("onPrepareDictation", () => audio.prepareMicCapture()),
+          listen("onCancelDictationPreparation", () => audio.cancelPreparedMicCapture()),
+          listen("onCancelDictation", cancelRecording),
+          listen("onCancelHotkeyPressed", cancelRecording),
+          listen("onDictationForceStopped", stopRecording),
+        ]
+      : [];
     const disposeOnUnload = () => audio.cleanup();
     window.addEventListener("beforeunload", disposeOnUnload);
     return () => {
@@ -213,12 +258,21 @@ export function useAudioRecording(toast, options = {}) {
       audio.cleanup();
       if (manager.current === audio) manager.current = null;
     };
-  }, [startRecording, stopRecording, cancelRecording, reportError, toggleListening]);
+  }, [
+    startRecording,
+    stopRecording,
+    cancelRecording,
+    reportError,
+    toggleListening,
+    registerGlobalHotkeys,
+  ]);
 
   const getAudioLevel = useCallback(() => manager.current?.getRecordingAudioLevel() || 0, []);
   return {
     ...state,
     transcript,
+    voiceDestination,
+    setVoiceDestination,
     cancellingRef,
     startRecording,
     stopRecording,

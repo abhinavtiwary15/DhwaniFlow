@@ -142,11 +142,17 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getCommandHotkey: () => ipcRenderer.invoke("get-command-hotkey"),
   executeVoiceCommand: (transcript) => ipcRenderer.invoke("execute-voice-command", transcript),
   cancelVoiceCommand: () => ipcRenderer.invoke("cancel-voice-command"),
+  confirmPendingCommand: (approved, confirmId) =>
+    ipcRenderer.invoke("confirm-voice-command", approved, confirmId),
   getCommandHistory: () => ipcRenderer.invoke("get-command-history"),
   clearCommandHistory: () => ipcRenderer.invoke("clear-command-history"),
   getCommandKeyterms: () => ipcRenderer.invoke("get-command-keyterms"),
   onCommandOverlayUpdate: registerListener(
     "command-overlay-update",
+    (callback) => (_event, data) => callback(data)
+  ),
+  onCommandConfirmRequired: registerListener(
+    "command-confirm-required",
     (callback) => (_event, data) => callback(data)
   ),
   onGlobeKeyPressed: registerListener("globe-key-pressed", (callback) => () => callback()),
@@ -243,6 +249,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   agentRun: (goal) => ipcRenderer.invoke("agent:run", goal),
   agentCancel: (token) => ipcRenderer.invoke("agent:cancel", token),
   agentConfirmStep: (approved, token) => ipcRenderer.invoke("agent:confirm-step", approved, token),
+  agentConfirmCloudConsent: (approved, token) =>
+    ipcRenderer.invoke("agent:confirm-cloud-consent", approved, token),
   agentGetStatus: () => ipcRenderer.invoke("agent:get-status"),
   onAgentStepUpdate: registerListener(
     "agent-step-update",
