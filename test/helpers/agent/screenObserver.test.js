@@ -416,4 +416,191 @@ describe("screen-observer hybrid perception", () => {
     });
     assert.deepEqual(badJson, { ocrAvailable: false, text: "", lines: [] });
   });
+
+  test("runs queryUia first and NEVER calls queryOcr or captureScreen when sensitiveContext or uiaUnavailable is true", async () => {
+    let ocrCalled = false;
+    let captureCalled = false;
+
+    const sensitiveObs = await observeScreen({
+      queryUia: async () => ({
+        windowTitle: "Bitwarden Vault",
+        processName: "Bitwarden",
+        hwnd: 12345,
+        sensitiveContext: true,
+        uiaUnavailable: false,
+        elements: [{ id: 1, type: "Edit", name: "Master Password", isPassword: true, cx: 10, cy: 10 }],
+      }),
+      queryOcr: async () => {
+        ocrCalled = true;
+        return { ocrAvailable: true, text: "SECRET", lines: ["SECRET"] };
+      },
+      captureScreen: async () => {
+        captureCalled = true;
+        return { screenshotBase64: "c2VjcmV0", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+
+    assert.equal(ocrCalled, false);
+    assert.equal(captureCalled, false);
+    assert.equal(sensitiveObs.windowTitle, "");
+    assert.equal(sensitiveObs.processName, "");
+    assert.deepEqual(sensitiveObs.elements, []);
+    assert.equal(sensitiveObs.ocrText, "");
+    assert.deepEqual(sensitiveObs.ocrLines, []);
+    assert.equal(sensitiveObs.screenshotBase64, "");
+    assert.equal(sensitiveObs.sensitiveContext, true);
+    assert.equal(sensitiveObs.privacyRedacted, true);
+    assert.equal(sensitiveObs.screenshotSent, false);
+
+    const unavailableObs = await observeScreen({
+      queryUia: async () => ({
+        windowTitle: "Should Be Redacted",
+        processName: "secretproc",
+        sensitiveContext: false,
+        uiaUnavailable: true,
+        elements: [{ id: 1, type: "Button", name: "Secret", cx: 10, cy: 10 }],
+      }),
+      queryOcr: async () => {
+        ocrCalled = true;
+        return { ocrAvailable: true, text: "SECRET", lines: ["SECRET"] };
+      },
+      captureScreen: async () => {
+        captureCalled = true;
+        return { screenshotBase64: "c2VjcmV0", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+
+    assert.equal(ocrCalled, false);
+    assert.equal(captureCalled, false);
+    assert.equal(unavailableObs.windowTitle, "");
+    assert.equal(unavailableObs.processName, "");
+    assert.deepEqual(unavailableObs.elements, []);
+    assert.equal(unavailableObs.ocrText, "");
+    assert.deepEqual(unavailableObs.ocrLines, []);
+    assert.equal(unavailableObs.screenshotBase64, "");
+    assert.equal(unavailableObs.sensitiveContext, true);
+    assert.equal(unavailableObs.uiaUnavailable, true);
+    assert.equal(unavailableObs.privacyRedacted, true);
+    assert.equal(unavailableObs.screenshotSent, false);
+  });
+
+  test("binds target displayBounds/hwnd to queryOcr and captureScreen, and redacts if post-capture identity changes", async () => {
+    const callOrder = [];
+    let receivedOcrTarget = null;
+    let receivedCaptureTarget = null;
+    const boundDisplay = { x: -1920, y: 0, width: 1920, height: 1080 };
+
+    const obs = await observeScreen({
+      targetHwnd: 4242,
+      queryUia: async () => {
+        callOrder.push("uia");
+        return {
+          windowTitle: "Target App",
+          processName: "targetapp",
+          hwnd: 4242,
+          displayBounds: boundDisplay,
+          sensitiveContext: false,
+          uiaUnavailable: false,
+          elements: [{ id: 1, type: "Button", name: "OK", cx: 10, cy: 10 }],
+        };
+      },
+      recheckUia: async () => {
+        callOrder.push("recheck");
+        return {
+          windowTitle: "Target App",
+          processName: "targetapp",
+          hwnd: 4242,
+          sensitiveContext: false,
+          uiaUnavailable: false,
+        };
+      },
+      queryOcr: async (target) => {
+        callOrder.push("ocr");
+        receivedOcrTarget = target;
+        return { ocrAvailable: true, text: "OK", lines: ["OK"] };
+      },
+      captureScreen: async (target) => {
+        callOrder.push("capture");
+        receivedCaptureTarget = target;
+        return {
+          screenshotBase64: "b2s=",
+          screenWidth: 1920,
+          screenHeight: 1080,
+          scaleFactor: 1,
+          displayBounds: boundDisplay,
+        };
+      },
+    });
+
+    assert.deepEqual(callOrder, ["uia", "ocr", "capture", "recheck"]);
+    assert.equal(receivedOcrTarget.hwnd, 4242);
+    assert.equal(receivedOcrTarget.processName, "targetapp");
+    assert.equal(receivedOcrTarget.windowTitle, "Target App");
+    assert.deepEqual(receivedOcrTarget.displayBounds, boundDisplay);
+    assert.equal(receivedCaptureTarget.hwnd, 4242);
+    assert.equal(obs.privacyRedacted, false);
+    assert.equal(obs.hwnd, 4242);
+
+    const changedObs = await observeScreen({
+      targetHwnd: 4242,
+      queryUia: async () => ({
+        windowTitle: "Target App",
+        processName: "targetapp",
+        hwnd: 4242,
+        sensitiveContext: false,
+        uiaUnavailable: false,
+        elements: [{ id: 1, type: "Button", name: "OK", cx: 10, cy: 10 }],
+      }),
+      recheckUia: async () => ({
+        windowTitle: "Different Window",
+        processName: "other",
+        hwnd: 9999,
+        sensitiveContext: false,
+        uiaUnavailable: false,
+      }),
+      queryOcr: async () => ({ ocrAvailable: true, text: "Sensitive", lines: ["Sensitive"] }),
+      captureScreen: async () => ({
+        screenshotBase64: "bGVha2Vk",
+        screenWidth: 1920,
+        screenHeight: 1080,
+        scaleFactor: 1,
+      }),
+    });
+
+    assert.equal(changedObs.privacyRedacted, true);
+    assert.equal(changedObs.sensitiveContext, true);
+    assert.equal(changedObs.screenshotSent, false);
+    assert.equal(changedObs.screenshotBase64, "");
+    assert.equal(changedObs.ocrText, "");
+    assert.equal(changedObs.windowTitle, "");
+    assert.equal(changedObs.processName, "");
+    assert.deepEqual(changedObs.elements, []);
+    assert.equal(changedObs.screenshotSkippedReason, "target_changed");
+  });
+
+  test("queryWindowsOcr passes crop/display bounds arguments when provided", async () => {
+    let capturedArgs = null;
+    await queryWindowsOcr({
+      platform: "win32",
+      displayBounds: { x: 100, y: 200, width: 800, height: 600 },
+      existsSyncFn: () => true,
+      spawnFn: (_cmd, args) => {
+        capturedArgs = args;
+        const child = makeMockChild();
+        queueMicrotask(() => {
+          child.stdout.emit("data", Buffer.from(JSON.stringify({ ocrAvailable: true, text: "Hi", lines: ["Hi"] })));
+          child.emit("close", 0);
+        });
+        return child;
+      },
+    });
+    assert.ok(capturedArgs.includes("-X"));
+    assert.ok(capturedArgs.includes("100"));
+    assert.ok(capturedArgs.includes("-Y"));
+    assert.ok(capturedArgs.includes("200"));
+    assert.ok(capturedArgs.includes("-Width"));
+    assert.ok(capturedArgs.includes("800"));
+    assert.ok(capturedArgs.includes("-Height"));
+    assert.ok(capturedArgs.includes("600"));
+  });
 });

@@ -1,3 +1,4 @@
+const http = require("node:http");
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const {
@@ -6,6 +7,8 @@ const {
   routeDecision,
 } = require("../../../src/helpers/agent/smart-router");
 const { planNextAction } = require("../../../src/helpers/agent/vlm-client");
+const { SkydiveAgentLoop } = require("../../../src/helpers/agent/agent-loop");
+const { observeScreen } = require("../../../src/helpers/agent/screen-observer");
 
 describe("smart-router", () => {
   test("isLoopbackEndpoint recognizes 127.0.0.1, localhost, and [::1] only", () => {
@@ -168,6 +171,215 @@ describe("vlm-client cloud consent enforcement", () => {
       assert.equal(capturedHeaders.Authorization, "Bearer sk-cloud-key");
     } finally {
       global.fetch = originalFetch;
+    }
+  });
+});
+
+describe("privacy-first cloud boundary with controlled provider stub", () => {
+  test("non-loopback vlmEndpoint cannot bypass cloud consent and blocked observation stops routing", () => {
+    const noConsent = resolveInferenceTarget({
+      vlmEndpoint: "https://remote-vlm.example.com/v1",
+      vlmModel: "gpt-4o",
+      cloudConsentGranted: false,
+      runId: "run-1",
+    });
+    assert.equal(noConsent.tier, 3);
+    assert.equal(noConsent.target, "cloud_consent_required");
+    assert.equal(noConsent.allowCloud, false);
+    assert.equal(noConsent.requiresConsent, true);
+
+    const missingRunId = resolveInferenceTarget({
+      vlmEndpoint: "http://192.168.1.44:11434",
+      vlmModel: "qwen2.5vl:7b",
+      cloudConsentGranted: true,
+      runId: null,
+    });
+    assert.equal(missingRunId.target, "cloud_consent_required");
+    assert.equal(missingRunId.allowCloud, false);
+
+    const routeNoConsent = routeDecision({
+      goal: "click save",
+      agentMode: "active",
+      vlmEndpoint: "https://remote-vlm.example.com/v1",
+      vlmModel: "gpt-4o",
+      cloudConsentGranted: false,
+      runId: "run-1",
+    });
+    assert.equal(routeNoConsent.target, "cloud_consent_required");
+    assert.equal(routeNoConsent.allowCloud, false);
+
+    const blockedObs = routeDecision({
+      goal: "open notepad",
+      agentMode: "active",
+      vlmEndpoint: "http://127.0.0.1:11434",
+      vlmModel: "qwen2.5vl:7b",
+      observation: { sensitiveContext: true, uiaUnavailable: false },
+    });
+    assert.equal(blockedObs.target, "blocked");
+    assert.equal(blockedObs.allowCloud, false);
+  });
+
+  test("denial, cancellation, unavailable context, and target change send 0 bytes to controlled HTTP provider stub", async () => {
+    let bytesReceived = 0;
+    let requestCount = 0;
+
+    const server = http.createServer((req, res) => {
+      requestCount += 1;
+      req.on("data", (chunk) => {
+        bytesReceived += chunk.length;
+      });
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ action: "done", summary: "ok" }) } }],
+          })
+        );
+      });
+    });
+
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const originalFetch = global.fetch;
+
+    // Route any fetch call to the controlled local HTTP stub while preserving non-loopback URL checks.
+    global.fetch = async (url, init = {}) => {
+      const targetUrl = String(url).replace("https://cloud-stub.example.com", `http://127.0.0.1:${port}`);
+      return originalFetch(targetUrl, init);
+    };
+
+    try {
+      const syntheticSafeObs = {
+        windowTitle: "Synthetic Editor",
+        processName: "editor",
+        sensitiveContext: false,
+        uiaUnavailable: false,
+        elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+        ocrText: "Save Document",
+        ocrLines: ["Save Document"],
+        screenshotBase64: "c3ludGhldGljLWltYWdl",
+        screenWidth: 1280,
+        screenHeight: 720,
+      };
+
+      // 1. Denial: user declines cloud_consent_required (and check payload dataScope)
+      const denialLoop = new SkydiveAgentLoop();
+      let consentPayload = null;
+      const denialRes = await denialLoop.run({
+        goal: "click save",
+        agentMode: "active",
+        vlmEndpoint: "https://cloud-stub.example.com/v1",
+        vlmModel: "gpt-4o",
+        observe: async () => syntheticSafeObs,
+        onUpdate: (u) => {
+          if (u.status === "cloud_consent_required") {
+            consentPayload = u;
+            denialLoop.confirmCloudConsent(false, { runId: u.runId });
+          }
+        },
+      });
+      assert.equal(denialRes.status, "cancelled");
+      assert.equal(denialRes.reason, "cloud_consent_declined");
+      assert.ok(consentPayload);
+      assert.equal(consentPayload.runId, denialRes.runId);
+      assert.equal(consentPayload.endpoint, "https://cloud-stub.example.com/v1");
+      assert.equal(consentPayload.provider, "cloud-stub.example.com");
+      assert.equal(consentPayload.hasScreenshot, true);
+      assert.deepEqual(consentPayload.dataScope, {
+        includesScreenshot: true,
+        includesOcr: true,
+        includesUia: true,
+        windowTitle: "Synthetic Editor",
+      });
+      assert.equal(requestCount, 0);
+      assert.equal(bytesReceived, 0);
+
+      // 2. Cancellation while waiting for cloud consent
+      const cancelLoop = new SkydiveAgentLoop();
+      const cancelRes = await cancelLoop.run({
+        goal: "click save",
+        agentMode: "active",
+        vlmEndpoint: "https://cloud-stub.example.com/v1",
+        vlmModel: "gpt-4o",
+        observe: async () => syntheticSafeObs,
+        onUpdate: (u) => {
+          if (u.status === "cloud_consent_required") {
+            cancelLoop.cancel("user cancelled", { runId: u.runId });
+          }
+        },
+      });
+      assert.equal(cancelRes.status, "cancelled");
+      assert.equal(requestCount, 0);
+      assert.equal(bytesReceived, 0);
+
+      // 3. Unavailable UIA context (even when cloudConsentGranted is true!)
+      const unavailableLoop = new SkydiveAgentLoop();
+      const unavailableRes = await unavailableLoop.run({
+        goal: "click save",
+        agentMode: "active",
+        vlmEndpoint: "https://cloud-stub.example.com/v1",
+        vlmModel: "gpt-4o",
+        cloudConsentGranted: true,
+        observe: async () => ({
+          windowTitle: "",
+          processName: "",
+          sensitiveContext: true,
+          uiaUnavailable: true,
+          elements: [],
+          ocrText: "",
+          ocrLines: [],
+          screenshotBase64: "",
+          screenWidth: 1280,
+          screenHeight: 720,
+        }),
+      });
+      assert.equal(unavailableRes.status, "blocked");
+      assert.equal(unavailableRes.reason, "sensitive_context");
+      assert.equal(requestCount, 0);
+      assert.equal(bytesReceived, 0);
+
+      // 4. Target window changes during observation -> redacted -> blocked -> 0 bytes sent
+      const targetChangeLoop = new SkydiveAgentLoop();
+      const targetChangeRes = await targetChangeLoop.run({
+        goal: "click save",
+        agentMode: "active",
+        vlmEndpoint: "https://cloud-stub.example.com/v1",
+        vlmModel: "gpt-4o",
+        cloudConsentGranted: true,
+        observe: () =>
+          observeScreen({
+            targetHwnd: 1001,
+            queryUia: async () => ({
+              windowTitle: "Editor",
+              processName: "editor",
+              hwnd: 1001,
+              sensitiveContext: false,
+              uiaUnavailable: false,
+              elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+            }),
+            recheckUia: async () => ({
+              windowTitle: "Password Manager",
+              processName: "1Password",
+              hwnd: 2002,
+              sensitiveContext: true,
+              uiaUnavailable: false,
+            }),
+            queryOcr: async () => ({ ocrAvailable: true, text: "Save", lines: ["Save"] }),
+            captureScreen: async () => ({
+              screenshotBase64: "c3ludGhldGlj",
+              screenWidth: 1280,
+              screenHeight: 720,
+              scaleFactor: 1,
+            }),
+          }),
+      });
+      assert.equal(targetChangeRes.status, "blocked");
+      assert.equal(targetChangeRes.reason, "sensitive_context");
+      assert.equal(requestCount, 0);
+      assert.equal(bytesReceived, 0);
+    } finally {
+      global.fetch = originalFetch;
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 });

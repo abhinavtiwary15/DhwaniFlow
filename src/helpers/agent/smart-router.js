@@ -22,6 +22,15 @@ function isLoopbackEndpoint(url) {
   }
 }
 
+function isObservationBlocked(observation) {
+  return Boolean(
+    observation &&
+      (observation.sensitiveContext ||
+        observation.uiaUnavailable ||
+        observation.privacyRedacted)
+  );
+}
+
 /**
  * Resolves Tier 2 (local loopback VLM) vs Tier 3 (consented external cloud VLM).
  * Never authorizes external transmission unless cloudConsentGranted === true for the run.
@@ -37,7 +46,21 @@ function resolveInferenceTarget({
   cloudConsentGranted = false,
   runId = null,
   consentedRunId = null,
+  observation = null,
 } = {}) {
+  if (isObservationBlocked(observation)) {
+    return {
+      tier: 0,
+      target: "blocked",
+      endpoint: "",
+      model: "",
+      apiKey: "",
+      allowCloud: false,
+      requiresConsent: false,
+      reason: "Sensitive context or unavailable UIA; inference blocked.",
+    };
+  }
+
   const cleanLocalEndpoint = typeof vlmEndpoint === "string" ? vlmEndpoint.trim() : "";
   const localIsLoopback = isLoopbackEndpoint(cleanLocalEndpoint);
   const hasValidLocal =
@@ -74,7 +97,8 @@ function resolveInferenceTarget({
       };
     }
 
-    const consentMatchesRun = consentedRunId != null ? consentedRunId === runId : true;
+    const consentMatchesRun =
+      Boolean(runId) && (consentedRunId != null ? consentedRunId === runId : true);
     const hasConsent = cloudConsentGranted === true && consentMatchesRun;
 
     if (!hasConsent) {
@@ -135,8 +159,22 @@ function resolveInferenceTarget({
 function routeDecision({
   goal = "",
   agentMode = "active",
+  observation = null,
   ...inferenceOptions
 } = {}) {
+  if (isObservationBlocked(observation)) {
+    return {
+      tier: 0,
+      target: "blocked",
+      endpoint: "",
+      model: "",
+      apiKey: "",
+      allowCloud: false,
+      requiresConsent: false,
+      reason: "Sensitive context or unavailable UIA; inference blocked.",
+    };
+  }
+
   if (agentMode === "active" && typeof goal === "string" && goal.trim()) {
     const fastMatch = parseCommand(goal);
     if (

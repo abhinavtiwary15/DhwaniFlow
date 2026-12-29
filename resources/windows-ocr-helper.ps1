@@ -3,6 +3,13 @@
 # Lightweight Windows OCR helper using Windows.Media.Ocr WinRT API.
 # Outputs JSON: { "ocrAvailable": bool, "text": string, "lines": string[] }
 
+param(
+    [int]$X = [int]::MinValue,
+    [int]$Y = [int]::MinValue,
+    [int]$Width = 0,
+    [int]$Height = 0
+)
+
 $ErrorActionPreference = "Stop"
 
 function Write-OcrFallback {
@@ -39,7 +46,11 @@ try {
         Write-OcrFallback
     }
 
-    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    if ($Width -gt 0 -and $Height -gt 0 -and $X -ne [int]::MinValue -and $Y -ne [int]::MinValue) {
+        $bounds = New-Object System.Drawing.Rectangle($X, $Y, $Width, $Height)
+    } else {
+        $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    }
     if ($bounds.Width -le 0 -or $bounds.Height -le 0) {
         Write-OcrFallback
     }

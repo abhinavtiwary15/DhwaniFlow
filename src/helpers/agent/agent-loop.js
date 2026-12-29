@@ -426,6 +426,31 @@ class SkydiveAgentLoop {
           return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
         }
 
+        if (
+          fastObservation?.sensitiveContext ||
+          fastObservation?.uiaUnavailable ||
+          fastObservation?.privacyRedacted
+        ) {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, "sensitive_context");
+          }
+          await persistSession("blocked", { error: "sensitive_context", fastPath: true });
+          emit({
+            status: "blocked",
+            step: fastStep,
+            reason: "sensitive_context",
+            message: "Sensitive window detected or UIA unavailable; action blocked.",
+          });
+          return {
+            status: "blocked",
+            runId,
+            executionMode: mode,
+            reason: "sensitive_context",
+            steps: history.length,
+            plan: taskPlan,
+          };
+        }
+
         const fastSafety = evaluateCommandSafety(fastMatch, fastObservation, {
           agentMode,
           executionMode: mode,
@@ -634,6 +659,31 @@ class SkydiveAgentLoop {
           return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
         }
 
+        if (
+          observation?.sensitiveContext ||
+          observation?.uiaUnavailable ||
+          observation?.privacyRedacted
+        ) {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, "sensitive_context");
+          }
+          await persistSession("blocked", { error: "sensitive_context" });
+          emit({
+            status: "blocked",
+            step,
+            reason: "sensitive_context",
+            message: "Sensitive window detected or UIA unavailable; screen observation blocked.",
+          });
+          return {
+            status: "blocked",
+            runId,
+            executionMode: mode,
+            reason: "sensitive_context",
+            steps: history.length,
+            plan: taskPlan,
+          };
+        }
+
         let target = resolveInferenceTarget({
           vlmEndpoint,
           vlmModel,
@@ -644,16 +694,40 @@ class SkydiveAgentLoop {
           localAvailable: isLocalAvailable,
           cloudConsentGranted: taskCloudConsent,
           runId,
+          consentedRunId: taskCloudConsent ? runId : null,
+          observation,
         });
 
         const obtainCloudConsentIfNeeded = async () => {
           if (!target.requiresConsent) return true;
           const consentPromise = this._waitForCloudConsent(runId);
+          const includesScreenshot = Boolean(observation?.screenshotBase64);
+          const includesOcr =
+            Boolean(observation?.ocrText) ||
+            (Array.isArray(observation?.ocrLines) && observation.ocrLines.length > 0);
+          const includesUia =
+            Array.isArray(observation?.elements) && observation.elements.length > 0;
+          const windowTitle = observation?.windowTitle || "";
+          let provider = "cloud";
+          try {
+            if (target.endpoint) {
+              provider = new URL(target.endpoint).hostname || "cloud";
+            }
+          } catch {
+            provider = "cloud";
+          }
           emit({
             status: "cloud_consent_required",
             step,
             endpoint: target.endpoint,
-            hasScreenshot: Boolean(observation?.screenshotBase64),
+            provider,
+            hasScreenshot: includesScreenshot,
+            dataScope: {
+              includesScreenshot,
+              includesOcr,
+              includesUia,
+              windowTitle,
+            },
             message: "Cloud AI fallback requires explicit user consent before transmitting screen context.",
           });
           const approved = await consentPromise;
@@ -676,6 +750,8 @@ class SkydiveAgentLoop {
             localAvailable: isLocalAvailable,
             cloudConsentGranted: true,
             runId,
+            consentedRunId: runId,
+            observation,
           });
           return true;
         };
@@ -730,6 +806,8 @@ class SkydiveAgentLoop {
               localAvailable: false,
               cloudConsentGranted: taskCloudConsent,
               runId,
+              consentedRunId: taskCloudConsent ? runId : null,
+              observation,
             });
             if (!(await obtainCloudConsentIfNeeded())) {
               if (currentStep) {
