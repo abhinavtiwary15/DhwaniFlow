@@ -18,6 +18,7 @@ const {
 const { broadcastToWindows } = require("./windowBroadcast");
 const { registerSttIpc, handleCancel } = require("./stt/stt-ipc");
 const { registerAgentIpc } = require("./agent/agent-ipc");
+const { clearTaskSessions } = require("./agent/task-store");
 const { commandHandler } = require("./commands/handler");
 const { getCommandKeyterms } = require("./commands");
 const debugLogger = require("./debugLogger");
@@ -406,12 +407,15 @@ class IPCHandlers {
       databaseManager: db,
       windowManager: wm,
     });
-    registerAgentIpc({
+    const registeredAgentTaskManager = registerAgentIpc({
       ipcMain,
       databaseManager: db,
       windowManager: wm,
       clipboardManager: this.clipboardManager,
     });
+    if (!this.agentTaskManager) {
+      this.agentTaskManager = this.taskManager || registeredAgentTaskManager;
+    }
     const logHandler = (_event, entry) => {
       if (
         !entry ||
@@ -559,6 +563,8 @@ class IPCHandlers {
     commandHandler.cancelPending();
     commandHandler.clearHistory();
     await handleCancel(event);
+    await this.agentTaskManager?.cancelTask?.();
+    clearTaskSessions();
     app.isResettingData = true;
     try {
       const windows = BrowserWindow.getAllWindows(),
