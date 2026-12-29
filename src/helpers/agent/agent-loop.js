@@ -449,15 +449,29 @@ class SkydiveAgentLoop {
         }
 
         if (safety.decision === "tutor_highlight") {
+          const annotation = {
+            runId,
+            step,
+            action: action.action,
+            targetBounds: action.targetBounds || null,
+            x: action.x ?? null,
+            y: action.y ?? null,
+            label: action.targetName || action.appName || action.action,
+            stepCue: action.thought || safety.reason,
+            displayBounds: observation.displayBounds || null,
+            windowTitle: observation.windowTitle || "",
+          };
           emit({
             status: "tutor_suggestion",
             step,
             action,
+            annotation,
             message: safety.reason,
           });
           return {
             status: "tutor_suggestion",
             action,
+            annotation,
             steps: history.length + 1,
           };
         }

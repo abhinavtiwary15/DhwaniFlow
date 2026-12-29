@@ -58,6 +58,25 @@ function validateAndResolveAction(rawAction, elements = []) {
       throw new Error("Click action requires valid elementId or (x, y) coordinates");
     }
     const button = ["left", "right", "double"].includes(obj.button) ? obj.button : "left";
+    const hasElementBounds =
+      targetElement &&
+      Number.isFinite(targetElement.width) &&
+      targetElement.width > 0 &&
+      Number.isFinite(targetElement.height) &&
+      targetElement.height > 0;
+    const targetBounds = hasElementBounds
+      ? {
+          x: Math.round(targetElement.x ?? (x - targetElement.width / 2)),
+          y: Math.round(targetElement.y ?? (y - targetElement.height / 2)),
+          width: Math.round(targetElement.width),
+          height: Math.round(targetElement.height),
+        }
+      : {
+          x: Math.round(x - 24),
+          y: Math.round(y - 16),
+          width: 48,
+          height: 32,
+        };
     return {
       action: "click",
       thought,
@@ -66,6 +85,7 @@ function validateAndResolveAction(rawAction, elements = []) {
       isPasswordTarget: Boolean(targetElement?.isPassword),
       x: Math.round(x),
       y: Math.round(y),
+      targetBounds,
       button,
     };
   }
