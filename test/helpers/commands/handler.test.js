@@ -81,9 +81,16 @@ test("CommandHandler: cancel utterance cancels immediately", async () => {
   assert.equal(history[0].status, "cancelled");
 });
 
-test("CommandHandler: cancelPending cancels pending action countdown", async () => {
-  const handler = new CommandHandler();
-  let overlayEvents = [];
+test("CommandHandler: cancelPending cancels pending consequential action", async () => {
+  let executed = 0;
+  const handler = new CommandHandler({
+    execute: async () => {
+      executed += 1;
+      return { success: true };
+    },
+  });
+  const overlayEvents = [];
+  const confirmEvents = [];
   handler.setDependencies({
     windowManager: {
       mainWindow: {
@@ -91,22 +98,179 @@ test("CommandHandler: cancelPending cancels pending action countdown", async () 
         webContents: {
           send: (channel, payload) => {
             if (channel === "command-overlay-update") overlayEvents.push(payload);
+            if (channel === "command-confirm-required") confirmEvents.push(payload);
           },
         },
       },
     },
   });
 
-  const promise = handler.handleTranscript("naya tab kholo");
+  const promise = handler.handleTranscript("chrome kholo");
   assert.equal(handler.pending !== null, true);
+  assert.equal(confirmEvents.length, 1);
+  assert.equal(typeof confirmEvents[0].confirmId, "string");
   assert.equal(overlayEvents[0]?.state, "confirming");
 
-  // Cancel immediately before countdown completes
   const didCancel = handler.cancelPending();
   assert.equal(didCancel, true);
 
   const result = await promise;
   assert.equal(result.cancelled, true);
+  assert.equal(executed, 0);
+});
+
+test("CommandHandler: consequential command waits for confirmPending(true) and executes once approved", async () => {
+  const executedCommands = [];
+  const handler = new CommandHandler({
+    execute: async (action) => {
+      executedCommands.push(action);
+      return { success: true };
+    },
+    confirmTimeoutMs: 500,
+  });
+  const confirmEvents = [];
+  handler.setDependencies({
+    windowManager: {
+      mainWindow: {
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel, payload) => {
+            if (channel === "command-confirm-required") confirmEvents.push(payload);
+          },
+        },
+      },
+    },
+  });
+
+  const promise = handler.handleTranscript("tab band karo");
+  assert.equal(executedCommands.length, 0);
+  assert.equal(confirmEvents.length, 1);
+  const { confirmId } = confirmEvents[0];
+
+  // Mismatched confirmId is ignored
+  assert.equal(handler.confirmPending(true, "wrong-id"), false);
+  assert.equal(executedCommands.length, 0);
+
+  // Affirmative approval executes the command
+  assert.equal(handler.confirmPending(true, confirmId), true);
+  const result = await promise;
+  assert.equal(result.success, true);
+  assert.equal(executedCommands.length, 1);
+  assert.equal(executedCommands[0].commandId, "close_tab");
+});
+
+test("CommandHandler: consequential command supports confirmPending(true) without confirmId and never auto-executes on timeout", async () => {
+  let executed = 0;
+  const handler = new CommandHandler({
+    execute: async () => {
+      executed += 1;
+      return { success: true };
+    },
+    confirmTimeoutMs: 40,
+  });
+
+  const timedOutPromise = handler.handleTranscript("enter dabao");
+  const timedOutResult = await timedOutPromise;
+  assert.equal(timedOutResult.cancelled, true);
+  assert.equal(timedOutResult.timedOut, true);
+  assert.equal(executed, 0);
+  assert.equal(handler.pending, null);
+
+  const approvedPromise = handler.handleTranscript("chrome kholo");
+  assert.equal(handler.confirmPending(true), true);
+  const approvedResult = await approvedPromise;
+  assert.equal(approvedResult.success, true);
+  assert.equal(executed, 1);
+});
+
+test("CommandHandler: confirmPending(false, confirmId) cancels cleanly without execution", async () => {
+  let executed = 0;
+  const handler = new CommandHandler({
+    execute: async () => {
+      executed += 1;
+      return { success: true };
+    },
+  });
+  const confirmEvents = [];
+  handler.setDependencies({
+    windowManager: {
+      mainWindow: {
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel, payload) => {
+            if (channel === "command-confirm-required") confirmEvents.push(payload);
+          },
+        },
+      },
+    },
+  });
+
+  const promise = handler.handleTranscript("chrome kholo");
+  const { confirmId } = confirmEvents[0];
+  assert.equal(handler.confirmPending(false, confirmId), true);
+
+  const result = await promise;
+  assert.equal(result.cancelled, true);
+  assert.equal(executed, 0);
+});
+
+test("CommandHandler: safe non-consequential command executes immediately without confirmation", async () => {
+  const executedCommands = [];
+  const handler = new CommandHandler({
+    execute: async (action) => {
+      executedCommands.push(action);
+      return { success: true };
+    },
+  });
+  const confirmEvents = [];
+  handler.setDependencies({
+    windowManager: {
+      mainWindow: {
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel, payload) => {
+            if (channel === "command-confirm-required") confirmEvents.push(payload);
+          },
+        },
+      },
+    },
+  });
+
+  const result = await handler.handleTranscript("next tab");
+  assert.equal(result.success, true);
+  assert.equal(executedCommands.length, 1);
+  assert.equal(executedCommands[0].commandId, "next_tab");
+  assert.equal(confirmEvents.length, 0);
+  assert.equal(handler.pending, null);
+});
+
+test("CommandHandler: sensitiveContext blocks even safe commands", async () => {
+  let executed = 0;
+  const handler = new CommandHandler({
+    execute: async () => {
+      executed += 1;
+      return { success: true };
+    },
+    getObservation: () => ({ sensitiveContext: true }),
+  });
+  let overlayPayload = null;
+  handler.setDependencies({
+    windowManager: {
+      mainWindow: {
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel, payload) => {
+            if (channel === "command-overlay-update") overlayPayload = payload;
+          },
+        },
+      },
+    },
+  });
+
+  const result = await handler.handleTranscript("next tab");
+  assert.equal(result.blocked, true);
+  assert.equal(executed, 0);
+  assert.equal(overlayPayload?.state, "blocked");
 });
 
 test("CommandHandler: clearHistory resets history list", async () => {
