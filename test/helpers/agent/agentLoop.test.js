@@ -1065,8 +1065,9 @@ describe("SkydiveAgentLoop", () => {
     // 2. Late execute() result after cancel()
     const loopExec = new SkydiveAgentLoop();
     let postObsCalledAfterCancel = false;
+    let executeCalled = false;
     const execRes = await loopExec.run({
-      goal: "click save",
+      goal: "click tab",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
       observe: async (opts) => {
@@ -1077,7 +1078,7 @@ describe("SkydiveAgentLoop", () => {
           windowTitle: "Editor",
           processName: "notepad",
           sensitiveContext: false,
-          elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+          elements: [{ id: 1, type: "Button", name: "Tab", cx: 10, cy: 10 }],
           screenshotBase64: "",
           screenWidth: 1280,
           screenHeight: 720,
@@ -1086,17 +1087,19 @@ describe("SkydiveAgentLoop", () => {
       plan: async () => ({
         action: "click",
         elementId: 1,
-        targetName: "Save",
+        targetName: "Tab",
         x: 10,
         y: 10,
         button: "left",
       }),
       execute: async () => {
+        executeCalled = true;
         setTimeout(() => loopExec.cancel("User aborted during execute"), 10);
         await new Promise((r) => setTimeout(r, 40));
         return { success: true };
       },
     });
+    assert.equal(executeCalled, true);
     assert.equal(execRes.status, "cancelled");
     assert.equal(postObsCalledAfterCancel, false);
     assert.notEqual(execRes.plan[0].status, "done");
@@ -1105,7 +1108,7 @@ describe("SkydiveAgentLoop", () => {
     const loopObs = new SkydiveAgentLoop();
     let obsCount = 0;
     const obsRes = await loopObs.run({
-      goal: "click save",
+      goal: "click tab",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
       observe: async () => {
@@ -1115,7 +1118,7 @@ describe("SkydiveAgentLoop", () => {
             windowTitle: "Editor",
             processName: "notepad",
             sensitiveContext: false,
-            elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+            elements: [{ id: 1, type: "Button", name: "Tab", cx: 10, cy: 10 }],
             screenshotBase64: "",
             screenWidth: 1280,
             screenHeight: 720,
@@ -1124,10 +1127,10 @@ describe("SkydiveAgentLoop", () => {
         setTimeout(() => loopObs.cancel("User aborted during post-observe"), 10);
         await new Promise((r) => setTimeout(r, 40));
         return {
-          windowTitle: "Editor - Saved",
+          windowTitle: "Editor - Tab 2",
           processName: "notepad",
           sensitiveContext: false,
-          elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+          elements: [{ id: 1, type: "Button", name: "Tab", cx: 10, cy: 10 }],
           screenshotBase64: "",
           screenWidth: 1280,
           screenHeight: 720,
@@ -1136,7 +1139,7 @@ describe("SkydiveAgentLoop", () => {
       plan: async () => ({
         action: "click",
         elementId: 1,
-        targetName: "Save",
+        targetName: "Tab",
         x: 10,
         y: 10,
         button: "left",
