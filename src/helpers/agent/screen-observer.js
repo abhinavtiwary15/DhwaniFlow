@@ -87,8 +87,28 @@ function runPowerShellJsonHelper({
   });
 }
 
+function normalizeHwndValue(value) {
+  if (value === undefined || value === null) return "";
+  const str = String(value).trim();
+  if (!str) return "";
+  try {
+    return BigInt(str).toString(10);
+  } catch {
+    return str.toLowerCase();
+  }
+}
+
+function hwndEquals(a, b) {
+  const na = normalizeHwndValue(a);
+  const nb = normalizeHwndValue(b);
+  if (!na && !nb) return true;
+  if (!na || !nb) return false;
+  return na === nb;
+}
+
 function queryWindowsUiaTree({
   maxElements = 60,
+  targetHwnd = null,
   timeoutMs = 4000,
   platform = process.platform,
   existsSyncFn = fs.existsSync,
@@ -98,6 +118,7 @@ function queryWindowsUiaTree({
     return Promise.resolve({
       windowTitle: "",
       processName: "",
+      hwnd: null,
       sensitiveContext: false,
       uiaUnavailable: false,
       elements: [],
@@ -107,14 +128,20 @@ function queryWindowsUiaTree({
   const failClosed = () => ({
     windowTitle: "",
     processName: "",
+    hwnd: null,
     sensitiveContext: true,
     uiaUnavailable: true,
     elements: [],
   });
 
+  const args = ["-MaxElements", String(maxElements)];
+  if (targetHwnd != null && String(targetHwnd).trim() !== "") {
+    args.push("-TargetHwnd", String(targetHwnd));
+  }
+
   return runPowerShellJsonHelper({
     script: resolveUiaHelperScript(),
-    args: ["-MaxElements", String(maxElements)],
+    args,
     timeoutMs,
     existsSyncFn,
     spawnFn,
@@ -298,9 +325,9 @@ function hasUiaIdentityChanged(beforeUia, afterUia, targetHwnd = null) {
   if ((beforeUia?.windowTitle || "") !== (afterUia?.windowTitle || "")) return true;
   if ((beforeUia?.processName || "") !== (afterUia?.processName || "")) return true;
   if (beforeUia?.hwnd != null || afterUia?.hwnd != null) {
-    if (String(beforeUia?.hwnd ?? "") !== String(afterUia?.hwnd ?? "")) return true;
+    if (!hwndEquals(beforeUia?.hwnd, afterUia?.hwnd)) return true;
   }
-  if (targetHwnd != null && afterUia?.hwnd != null && String(afterUia.hwnd) !== String(targetHwnd)) {
+  if (targetHwnd != null && afterUia?.hwnd != null && !hwndEquals(afterUia.hwnd, targetHwnd)) {
     return true;
   }
   return false;
@@ -312,18 +339,22 @@ async function observeScreen({
   forceVision = false,
   screenshotBudgetRemaining = Infinity,
   targetHwnd = null,
+  targetProcessName = null,
   queryUia = queryWindowsUiaTree,
   recheckUia = null,
   queryOcr = queryWindowsOcr,
   captureScreen = capturePrimaryScreen,
 } = {}) {
   // Privacy-first: always inspect UIA foreground context BEFORE OCR or screen capture.
-  const uia = await queryUia();
+  const uia = await queryUia(targetHwnd != null ? { targetHwnd } : undefined);
 
   const uiaUnavailable = Boolean(uia?.uiaUnavailable);
   const sensitiveContext = Boolean(uia?.sensitiveContext) || uiaUnavailable;
   const initialTargetMismatch =
-    targetHwnd != null && uia?.hwnd != null && String(uia.hwnd) !== String(targetHwnd);
+    (targetHwnd != null && uia?.hwnd != null && !hwndEquals(uia.hwnd, targetHwnd)) ||
+    (targetProcessName &&
+      uia?.processName &&
+      String(uia.processName).toLowerCase() !== String(targetProcessName).toLowerCase());
 
   if (sensitiveContext || initialTargetMismatch) {
     return buildRedactedObservation({
@@ -373,7 +404,7 @@ async function observeScreen({
   const recheckFn =
     typeof recheckUia === "function" ? recheckUia : screenData ? queryUia : null;
   if (recheckFn) {
-    const afterUia = await recheckFn();
+    const afterUia = await recheckFn(targetHwnd != null ? { targetHwnd } : undefined);
     const afterUnavailable = Boolean(afterUia?.uiaUnavailable);
     const afterSensitive = Boolean(afterUia?.sensitiveContext) || afterUnavailable;
     const identityChanged = hasUiaIdentityChanged(uia, afterUia, targetHwnd);

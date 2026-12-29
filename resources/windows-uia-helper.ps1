@@ -4,7 +4,8 @@
 # using System.Windows.Automation for hybrid Skydive UI grounding.
 
 param(
-    [int]$MaxElements = 60
+    [int]$MaxElements = 60,
+    [string]$TargetHwnd = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,15 +20,32 @@ public class DhwaniFlowWinFocus {
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 }
 "@
 
-$hwnd = [DhwaniFlowWinFocus]::GetForegroundWindow()
+$hwnd = [IntPtr]::Zero
+if (-not [string]::IsNullOrWhiteSpace($TargetHwnd)) {
+    try {
+        $parsed = [Int64]$TargetHwnd
+        if ($parsed -ne 0) {
+            $candidate = [IntPtr]$parsed
+            if ([DhwaniFlowWinFocus]::IsWindow($candidate)) {
+                $hwnd = $candidate
+            }
+        }
+    } catch {}
+} else {
+    $hwnd = [DhwaniFlowWinFocus]::GetForegroundWindow()
+}
+
 if ($hwnd -eq [IntPtr]::Zero) {
     @{
+        hwnd = ""
         windowTitle = ""
         processName = ""
         sensitiveContext = $false
@@ -35,6 +53,7 @@ if ($hwnd -eq [IntPtr]::Zero) {
     } | ConvertTo-Json -Compress
     exit 0
 }
+$hwndString = "0x{0:X}" -f $hwnd.ToInt64()
 
 $pidOut = 0
 [void][DhwaniFlowWinFocus]::GetWindowThreadProcessId($hwnd, [ref]$pidOut)
@@ -118,6 +137,7 @@ if (-not $isSensitive) {
 }
 
 @{
+    hwnd = $hwndString
     windowTitle = $winTitle
     processName = $procName
     sensitiveContext = $isSensitive

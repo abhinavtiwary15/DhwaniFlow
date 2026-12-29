@@ -454,6 +454,7 @@ class SkydiveAgentLoop {
     goal,
     runId: providedRunId,
     executionMode = "foreground",
+    targetWindow = null,
     maxSteps = 15,
     agentMode = "tutor",
     vlmEndpoint = "http://127.0.0.1:11434",
@@ -503,6 +504,23 @@ class SkydiveAgentLoop {
     let consecutiveNoEffect = 0;
     let currentStepVerified = false;
     let prematureDoneRejected = false;
+    let boundTarget =
+      mode === "background" && targetWindow?.hwnd
+        ? {
+            hwnd: targetWindow.hwnd,
+            processName: targetWindow.processName || "",
+            windowTitle: targetWindow.windowTitle || "",
+          }
+        : null;
+
+    const bindTargetFromObservation = (obs) => {
+      if (mode !== "background" || boundTarget?.hwnd || !obs?.hwnd) return;
+      boundTarget = {
+        hwnd: obs.hwnd,
+        processName: obs.processName || "",
+        windowTitle: obs.windowTitle || "",
+      };
+    };
 
     const emit = (payload) => {
       onUpdate?.({ runId, goal, executionMode: mode, step: history.length, plan: taskPlan, ...payload });
@@ -538,9 +556,17 @@ class SkydiveAgentLoop {
       return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
     };
 
-    const callObserve = async (opts) => {
+    const callObserve = async (opts = {}) => {
+      const mergedOpts =
+        mode === "background" && boundTarget?.hwnd
+          ? {
+              ...opts,
+              targetHwnd: boundTarget.hwnd,
+              targetProcessName: boundTarget.processName,
+            }
+          : opts;
       if (observe === observeScreen || observe.length > 0) {
-        return observe(opts);
+        return observe(mergedOpts);
       }
       return observe();
     };
@@ -604,6 +630,7 @@ class SkydiveAgentLoop {
             plan: taskPlan,
           };
         }
+        bindTargetFromObservation(fastObservation);
 
         const fastSafety = evaluateCommandSafety(fastMatch, fastObservation, {
           agentMode,
@@ -839,6 +866,7 @@ class SkydiveAgentLoop {
             plan: taskPlan,
           };
         }
+        bindTargetFromObservation(observation);
 
         let target = resolveInferenceTarget({
           vlmEndpoint,

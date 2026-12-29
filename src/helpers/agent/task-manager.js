@@ -66,10 +66,19 @@ class AgentTaskManager {
     const runId = options.runId || crypto.randomUUID();
     const loop = new this.LoopClass(this.deps);
     const startedAt = Date.now();
+    const targetWindow =
+      executionMode === "background" && options.targetWindow && typeof options.targetWindow === "object"
+        ? {
+            hwnd: options.targetWindow.hwnd || "",
+            processName: options.targetWindow.processName || "",
+            windowTitle: options.targetWindow.windowTitle || "",
+          }
+        : null;
     const taskEntry = {
       runId,
       goal: options.goal || "",
       executionMode,
+      targetWindow,
       status: "starting",
       step: 0,
       startedAt,
@@ -95,6 +104,7 @@ class AgentTaskManager {
         ...options,
         runId,
         executionMode,
+        ...(targetWindow ? { targetWindow } : {}),
         onUpdate: wrappedOnUpdate,
       });
     } finally {

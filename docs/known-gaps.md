@@ -11,3 +11,5 @@ The historical benchmark is small, single-speaker and partly synthetic. It estab
 OS-backed encryption cannot exclude secrets from process-memory crash dumps. Releasing JavaScript references cannot promise immediate erasure. Native paste may fail in elevated applications or when focus changes. A missing compiler or helper must stop release packaging with an actionable error.
 
 Inert upstream controls for auto-learn corrections, media pausing, recording retention and streaming preview were removed.
+
+Window-directed Background execution is bound to a specific target `hwnd` and `processName` within the same Windows user session; it does not establish a separate OS account, session, or desktop boundary. The `launch_app` action uses the shared desktop app launcher (`open_app`), and some custom-drawn or non-standard applications may ignore Win32 `PostMessage` events when unfocused.

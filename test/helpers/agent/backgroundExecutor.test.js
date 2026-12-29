@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const {
   executeBackgroundAction,
   runBackgroundHelper,
+  withTargetLock,
 } = require("../../../src/helpers/agent/background-executor");
 
 function makeMockChild() {
@@ -21,6 +22,7 @@ function makeMockChild() {
 const safeObservation = {
   windowTitle: "Untitled - Notepad",
   processName: "notepad",
+  hwnd: "0x1234",
   sensitiveContext: false,
   uiaUnavailable: false,
   elements: [{ id: 1, type: "Button", name: "Save", cx: 120, cy: 80 }],
@@ -41,14 +43,16 @@ describe("background-executor", () => {
     );
 
     assert.equal(res.success, true);
+    assert.equal(res.dispatched, true);
     assert.equal(res.background, true);
     assert.equal(res.method, "uia:InvokePattern");
+    assert.equal(res.hwnd, "0x1234");
     assert.equal(res.error, "");
     assert.deepEqual(receivedPayload, {
       action: "click",
       processName: "notepad",
       windowTitle: "Untitled - Notepad",
-      hwnd: "",
+      hwnd: "0x1234",
       elementId: 1,
       targetName: "Save",
       x: 120,
@@ -248,5 +252,93 @@ describe("background-executor", () => {
     assert.equal(res.method, "win32:PostMessage:WM_CHAR");
     assert.equal(res.hwnd, "0x1234");
     assert.equal(res.error, "");
+  });
+
+  test("rejects window-directed actions when bound hwnd is missing", async () => {
+    let helperCalled = false;
+    const noHwndObs = {
+      windowTitle: "Untitled - Notepad",
+      processName: "notepad",
+      sensitiveContext: false,
+      uiaUnavailable: false,
+      elements: [],
+    };
+
+    for (const action of [
+      { action: "click", x: 10, y: 10 },
+      { action: "type", text: "hello" },
+      { action: "scroll", direction: "down", amount: 2 },
+      { action: "hotkey", keys: ["enter"] },
+    ]) {
+      const res = await executeBackgroundAction(action, noHwndObs, {
+        runHelper: async () => {
+          helperCalled = true;
+          return { success: true };
+        },
+      });
+      assert.equal(res.success, false);
+      assert.equal(res.dispatched, false);
+      assert.equal(res.background, true);
+      assert.equal(res.method, "validation");
+      assert.equal(res.hwnd, "");
+      assert.match(res.error, /Missing bound target hwnd/i);
+    }
+    assert.equal(helperCalled, false);
+  });
+
+  test("serializes concurrent writes to the same hwnd via withTargetLock", async () => {
+    const events = [];
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const p1 = executeBackgroundAction(
+      { action: "type", text: "first" },
+      { ...safeObservation, hwnd: "0xAAAA" },
+      {
+        runHelper: async (payload) => {
+          events.push(`start:${payload.text}`);
+          await firstGate;
+          events.push(`end:${payload.text}`);
+          return { success: true, method: "uia:ValuePattern", hwnd: payload.hwnd, error: "" };
+        },
+      }
+    );
+
+    const p2 = executeBackgroundAction(
+      { action: "type", text: "second" },
+      { ...safeObservation, hwnd: "0xaaaa" },
+      {
+        runHelper: async (payload) => {
+          events.push(`start:${payload.text}`);
+          events.push(`end:${payload.text}`);
+          return { success: true, method: "uia:ValuePattern", hwnd: payload.hwnd, error: "" };
+        },
+      }
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(events, ["start:first"]);
+    releaseFirst();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.success, true);
+    assert.equal(r2.success, true);
+    assert.deepEqual(events, ["start:first", "end:first", "start:second", "end:second"]);
+
+    const lockEvents = [];
+    await Promise.all([
+      withTargetLock("k1", async () => {
+        lockEvents.push("a1");
+        await new Promise((r) => setTimeout(r, 15));
+        lockEvents.push("a2");
+      }),
+      withTargetLock("k1", async () => {
+        lockEvents.push("b1");
+        lockEvents.push("b2");
+      }),
+    ]);
+    assert.deepEqual(lockEvents, ["a1", "a2", "b1", "b2"]);
   });
 });
