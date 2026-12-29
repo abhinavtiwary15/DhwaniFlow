@@ -91,6 +91,8 @@ test(
       "resources/bin/windows-helpers.json",
       "resources/windows-command-helper.ps1",
       "resources/windows-uia-helper.ps1",
+      "resources/windows-ocr-helper.ps1",
+      "resources/windows-background-helper.ps1",
       "resources/LICENSE.dhwaniflow",
     ]) {
       assert.ok(fs.existsSync(path.join(application, file)), `Missing packaged resource: ${file}`);
@@ -102,6 +104,34 @@ test(
     ]) {
       assert.ok(!fs.existsSync(path.join(application, obsolete)), `Obsolete sidecar packaged: ${obsolete}`);
     }
+    const ocrHelperPath = path.join(application, "resources/windows-ocr-helper.ps1");
+    const ocrRun = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ocrHelperPath],
+      { encoding: "utf8", windowsHide: true, timeout: 15000 }
+    );
+    assert.equal(ocrRun.error, undefined, `OCR helper failed to launch: ${ocrRun.error?.message}`);
+    assert.equal(ocrRun.status, 0, `OCR helper exited with ${ocrRun.status}: ${ocrRun.stderr}`);
+    const ocrPayload = JSON.parse(ocrRun.stdout.trim());
+    assert.equal(typeof ocrPayload.ocrAvailable, "boolean");
+    assert.equal(typeof ocrPayload.text, "string");
+    assert.ok(Array.isArray(ocrPayload.lines));
+
+    const bgHelperPath = path.join(application, "resources/windows-background-helper.ps1");
+    const bgParse = spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${bgHelperPath.replace(/'/g, "''")}', [ref]$null, [ref]$errors); @{ parseErrors = $errors.Count } | ConvertTo-Json -Compress`,
+      ],
+      { encoding: "utf8", windowsHide: true, timeout: 10000 }
+    );
+    assert.equal(bgParse.error, undefined, `Background helper parse failed: ${bgParse.error?.message}`);
+    assert.equal(bgParse.status, 0, `Background helper parse exited with ${bgParse.status}: ${bgParse.stderr}`);
+    assert.deepEqual(JSON.parse(bgParse.stdout.trim()), { parseErrors: 0 });
+
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dhwaniflow-release-test-"));
     const attemptedHosts = [];
     const proxy = http.createServer((request, response) => {
@@ -173,7 +203,7 @@ test(
       await client.send("Runtime.enable");
       const result = await client.send("Runtime.evaluate", {
         expression:
-          "(async()=>({bridge:!!window.electronAPI,status:await window.electronAPI.sttGetStatus()}))()",
+          "(async()=>({bridge:!!window.electronAPI,status:await window.electronAPI.sttGetStatus(),agentStatus:await window.electronAPI.agentGetStatus(),agentActiveTasks:await window.electronAPI.agentListActiveTasks()}))()",
         returnByValue: true,
         awaitPromise: true,
       });
@@ -185,6 +215,8 @@ test(
         false,
         "Fresh profile must have no installed speech model"
       );
+      assert.equal(result.result.value.agentStatus?.running, false);
+      assert.deepEqual(result.result.value.agentActiveTasks, []);
     }
     await pause(60000);
     assert.equal(child.exitCode, null);
