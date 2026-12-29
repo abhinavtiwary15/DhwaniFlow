@@ -79,7 +79,7 @@ describe("SkydiveAgentLoop", () => {
       vlmModel: "qwen2.5vl:7b",
       observe: async () => {
         return {
-          windowTitle: execCalls >= 1 ? "Editor - Saved" : "Editor",
+          windowTitle: execCalls === 0 ? "Editor" : execCalls === 1 ? "Editor - Saved" : "Editor - Finished",
           processName: "notepad",
           sensitiveContext: false,
           elements: [{ id: 1, type: "Button", name: "Save", cx: 50, cy: 60 }],
@@ -91,7 +91,11 @@ describe("SkydiveAgentLoop", () => {
       plan: async ({ history }) => {
         stepCalls += 1;
         if (stepCalls === 1) {
-          return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left" };
+          return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left", stepCompleted: true };
+        }
+        if (stepCalls === 2) {
+          capturedHistory = history.slice();
+          return { action: "click", elementId: 1, targetName: "Finish", x: 50, y: 60, button: "left", stepCompleted: true };
         }
         capturedHistory = history.slice();
         return { action: "done", summary: "Saved file" };
@@ -109,9 +113,12 @@ describe("SkydiveAgentLoop", () => {
 
     assert.equal(result.status, "done");
     assert.equal(result.summary, "Saved file");
-    assert.equal(result.steps, 1);
-    assert.equal(capturedHistory.length, 1);
+    assert.equal(result.steps, 2);
+    assert.equal(capturedHistory.length, 2);
+    assert.equal(capturedHistory[0].dispatched, true);
     assert.equal(capturedHistory[0].execSuccess, true);
+    assert.equal(capturedHistory[0].verificationStatus, "verified");
+    assert.ok(typeof capturedHistory[0].verificationReason === "string" && capturedHistory[0].verificationReason.length > 0);
     assert.equal(capturedHistory[0].verifiedWindowTitle, "Editor - Saved");
     assert.equal(capturedHistory[0].verifiedProcessName, "notepad");
   });
@@ -478,7 +485,10 @@ describe("SkydiveAgentLoop", () => {
         plan: async () => {
           planCalls += 1;
           if (planCalls === 1) {
-            return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left" };
+            return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left", stepCompleted: true };
+          }
+          if (planCalls === 2) {
+            return { action: "click", elementId: 1, targetName: "Close", x: 50, y: 60, button: "left", stepCompleted: true };
           }
           return { action: "done", summary: "Completed both steps" };
         },
@@ -870,5 +880,271 @@ describe("SkydiveAgentLoop", () => {
     assert.equal(tcRes.status, "cancelled");
     assert.equal(tcRes.reason, "target_changed");
     assert.equal(targetChangedExecuted, 0);
+  });
+
+  test("readback throwing sets verificationStatus to unknown and does not auto-retry without confirmation", async () => {
+    const loop = new SkydiveAgentLoop();
+    const updates = [];
+    let obsCalls = 0;
+    let execCalls = 0;
+    let seenHistory = null;
+
+    // 1. Declining confirmation after unknown outcome prevents any retry
+    const result = await loop.run({
+      goal: "click submit",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => {
+        obsCalls += 1;
+        if (obsCalls === 1) {
+          return {
+            windowTitle: "Form",
+            processName: "chrome",
+            sensitiveContext: false,
+            elements: [{ id: 1, type: "Button", name: "Next", cx: 50, cy: 50 }],
+            screenshotBase64: "",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        }
+        throw new Error("UIA readback failed");
+      },
+      plan: async ({ history }) => {
+        seenHistory = history.slice();
+        return {
+          action: "click",
+          elementId: 1,
+          targetName: "Next",
+          x: 50,
+          y: 50,
+          button: "left",
+        };
+      },
+      execute: async () => {
+        execCalls += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        updates.push(u);
+        if (u.status === "confirm_required") {
+          assert.equal(
+            u.reason,
+            "Action outcome is unknown; confirm before retrying to avoid duplicate submission."
+          );
+          loop.confirmStep(false, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+
+    assert.equal(result.status, "cancelled");
+    assert.equal(result.reason, "unknown_outcome_unconfirmed");
+    assert.equal(execCalls, 1);
+    assert.ok(updates.some((u) => u.status === "read_only_reconcile"));
+    assert.ok(updates.some((u) => u.status === "confirm_required"));
+    assert.equal(seenHistory.length, 0);
+
+    // 2. When confirmed, next plan call receives verificationStatus: "unknown" (never "verified")
+    const loop2 = new SkydiveAgentLoop();
+    let obsCalls2 = 0;
+    let planCalls2 = 0;
+    let historyAfterUnknown = null;
+    const result2 = await loop2.run({
+      goal: "click submit",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => {
+        obsCalls2 += 1;
+        if (obsCalls2 === 1 || obsCalls2 === 4) {
+          return {
+            windowTitle: "Form",
+            processName: "chrome",
+            sensitiveContext: false,
+            elements: [{ id: 1, type: "Button", name: "Next", cx: 50, cy: 50 }],
+            screenshotBase64: "",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        }
+        throw new Error("UIA readback failed");
+      },
+      plan: async ({ history }) => {
+        planCalls2 += 1;
+        if (planCalls2 === 1) {
+          return { action: "click", elementId: 1, targetName: "Next", x: 50, y: 50, button: "left" };
+        }
+        historyAfterUnknown = history.slice();
+        return { action: "done", summary: "Confirmed and finished" };
+      },
+      execute: async () => ({ success: true }),
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          loop2.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+
+    assert.equal(result2.status, "done");
+    assert.equal(historyAfterUnknown.length, 1);
+    assert.equal(historyAfterUnknown[0].dispatched, true);
+    assert.equal(historyAfterUnknown[0].verificationStatus, "unknown");
+    assert.notEqual(historyAfterUnknown[0].verificationStatus, "verified");
+    assert.ok(historyAfterUnknown[0].verificationReason.includes("readback"));
+  });
+
+  test("rejects premature done on 2-item inert plan and keeps unfinished subgoals visible", async () => {
+    const loop = new SkydiveAgentLoop();
+    const updates = [];
+    const seenHistories = [];
+
+    const result = await loop.run({
+      goal: "open settings then enable dark mode",
+      agentMode: "active",
+      maxSteps: 3,
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        windowTitle: "Desktop",
+        processName: "explorer",
+        sensitiveContext: false,
+        elements: [],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async ({ history }) => {
+        seenHistories.push(history.slice());
+        return { action: "done", summary: "Finished prematurely" };
+      },
+      onUpdate: (u) => updates.push(u),
+    });
+
+    assert.notEqual(result.status, "done");
+    assert.equal(result.status, "failed");
+    assert.equal(result.reason, "incomplete_plan");
+    assert.equal(result.plan.length, 2);
+    assert.notEqual(result.plan[0].status, "done");
+    assert.equal(result.plan[1].status, "pending");
+    assert.ok(
+      updates.some(
+        (u) =>
+          u.status === "recovering" &&
+          u.recoveryReason === "incomplete_plan" &&
+          Array.isArray(u.plan) &&
+          u.plan[1].status === "pending"
+      )
+    );
+    assert.ok(
+      seenHistories[1]?.some((h) => h.summary.includes("Cannot finish: remaining subgoals are incomplete"))
+    );
+  });
+
+  test("discards late plan, execute, and observe results after cancel()", async () => {
+    // 1. Late plan() result after cancel()
+    const loopPlan = new SkydiveAgentLoop();
+    const planRes = await loopPlan.run({
+      goal: "click save",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        windowTitle: "Editor",
+        processName: "notepad",
+        sensitiveContext: false,
+        elements: [],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async () => {
+        setTimeout(() => loopPlan.cancel("User aborted during plan"), 10);
+        await new Promise((r) => setTimeout(r, 40));
+        return { action: "done", summary: "Late done should be discarded" };
+      },
+    });
+    assert.equal(planRes.status, "cancelled");
+    assert.notEqual(planRes.plan[0].status, "done");
+
+    // 2. Late execute() result after cancel()
+    const loopExec = new SkydiveAgentLoop();
+    let postObsCalledAfterCancel = false;
+    const execRes = await loopExec.run({
+      goal: "click save",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async (opts) => {
+        if (opts?.includeScreenshot === false) {
+          postObsCalledAfterCancel = true;
+        }
+        return {
+          windowTitle: "Editor",
+          processName: "notepad",
+          sensitiveContext: false,
+          elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+          screenshotBase64: "",
+          screenWidth: 1280,
+          screenHeight: 720,
+        };
+      },
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Save",
+        x: 10,
+        y: 10,
+        button: "left",
+      }),
+      execute: async () => {
+        setTimeout(() => loopExec.cancel("User aborted during execute"), 10);
+        await new Promise((r) => setTimeout(r, 40));
+        return { success: true };
+      },
+    });
+    assert.equal(execRes.status, "cancelled");
+    assert.equal(postObsCalledAfterCancel, false);
+    assert.notEqual(execRes.plan[0].status, "done");
+
+    // 3. Late post-action observe() result after cancel()
+    const loopObs = new SkydiveAgentLoop();
+    let obsCount = 0;
+    const obsRes = await loopObs.run({
+      goal: "click save",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => {
+        obsCount += 1;
+        if (obsCount === 1) {
+          return {
+            windowTitle: "Editor",
+            processName: "notepad",
+            sensitiveContext: false,
+            elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+            screenshotBase64: "",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        }
+        setTimeout(() => loopObs.cancel("User aborted during post-observe"), 10);
+        await new Promise((r) => setTimeout(r, 40));
+        return {
+          windowTitle: "Editor - Saved",
+          processName: "notepad",
+          sensitiveContext: false,
+          elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+          screenshotBase64: "",
+          screenWidth: 1280,
+          screenHeight: 720,
+        };
+      },
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Save",
+        x: 10,
+        y: 10,
+        button: "left",
+        stepCompleted: true,
+      }),
+      execute: async () => ({ success: true }),
+    });
+    assert.equal(obsRes.status, "cancelled");
+    assert.notEqual(obsRes.plan[0].status, "done");
   });
 });
