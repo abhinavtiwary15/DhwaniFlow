@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   evaluateActionSafety,
   evaluateCommandSafety,
+  requiresAffirmativeApproval,
 } = require("../../../src/helpers/agent/safety-policy");
 
 describe("safety-policy", () => {
@@ -151,5 +152,71 @@ describe("safety-policy", () => {
       { sensitiveContext: false }
     );
     assert.equal(escRes.decision, "allow");
+  });
+
+  test("classifies consequential click, launch_app, and hotkey actions via shared requiresAffirmativeApproval", () => {
+    for (const label of [
+      "Send",
+      "Delete",
+      "Submit",
+      "Confirm",
+      "Pay Now",
+      "Checkout",
+      "Save",
+      "Uninstall",
+    ]) {
+      const clickByTarget = { action: "click", x: 10, y: 10, targetName: label };
+      assert.equal(requiresAffirmativeApproval(clickByTarget, {}), true, `targetName=${label}`);
+      assert.equal(
+        evaluateActionSafety(clickByTarget, { sensitiveContext: false }, { agentMode: "active" })
+          .decision,
+        "confirm"
+      );
+
+      const clickByElement = { action: "click", elementId: 7, x: 10, y: 10 };
+      const obs = { sensitiveContext: false, elements: [{ id: 7, name: label }] };
+      assert.equal(requiresAffirmativeApproval(clickByElement, obs), true, `element=${label}`);
+      assert.equal(
+        evaluateActionSafety(clickByElement, obs, { agentMode: "active" }).decision,
+        "confirm"
+      );
+    }
+
+    const clickByThought = {
+      action: "click",
+      x: 10,
+      y: 10,
+      targetName: "Primary Button",
+      thought: "Click to deploy to production",
+    };
+    assert.equal(
+      evaluateActionSafety(clickByThought, { sensitiveContext: false }, { agentMode: "active" })
+        .decision,
+      "confirm"
+    );
+
+    const benignClick = { action: "click", x: 10, y: 10, targetName: "Next Tab" };
+    assert.equal(requiresAffirmativeApproval(benignClick, {}), false);
+    assert.equal(
+      evaluateActionSafety(benignClick, { sensitiveContext: false }, { agentMode: "active" })
+        .decision,
+      "allow"
+    );
+
+    const launchApp = { action: "launch_app", appName: "notepad" };
+    assert.equal(requiresAffirmativeApproval(launchApp, {}), true);
+    assert.equal(
+      evaluateActionSafety(launchApp, { sensitiveContext: false }, { agentMode: "active" })
+        .decision,
+      "confirm"
+    );
+
+    const openAppCmd = { commandId: "open_app", params: { appKey: "notepad" } };
+    assert.equal(requiresAffirmativeApproval(openAppCmd, {}), true);
+    assert.equal(
+      evaluateCommandSafety(openAppCmd, { sensitiveContext: false }, { agentMode: "tutor" })
+        .decision,
+      "tutor_highlight"
+    );
   });
 });

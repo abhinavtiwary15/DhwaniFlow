@@ -346,6 +346,11 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
           observedInExecute = obs;
           return { success: true };
         },
+        onUpdate: (u) => {
+          if (u.status === "confirm_required") {
+            loop.confirmStep(true, { runId: u.runId, step: u.step });
+          }
+        },
       });
 
       assert.equal(result.status, "done");
@@ -432,5 +437,42 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     gate.resolve();
     await bgPromise;
+  });
+
+  test("agent:confirm-step and agent:confirm-cloud-consent reject non-boolean approvals", async () => {
+    const handlers = new Map();
+    const mockIpcMain = {
+      handle: (channel, cb) => handlers.set(channel, cb),
+    };
+    registerAgentIpc({
+      ipcMain: mockIpcMain,
+      databaseManager: { getSetting: () => "" },
+    });
+
+    const confirmStepHandler = handlers.get("agent:confirm-step");
+    const confirmCloudHandler = handlers.get("agent:confirm-cloud-consent");
+    assert.ok(confirmStepHandler);
+    assert.ok(confirmCloudHandler);
+
+    const trustedEvent = {
+      sender: ipcFixture.electron.BrowserWindow.getAllWindows()[0].webContents,
+      senderFrame: ipcFixture.electron.BrowserWindow.getAllWindows()[0].webContents.mainFrame,
+    };
+
+    for (const invalid of ["true", 1, "false", 0, null, undefined, {}]) {
+      await assert.rejects(
+        () => confirmStepHandler(trustedEvent, invalid, { runId: "r1", step: 1 }),
+        /Approval must be a literal boolean/
+      );
+      await assert.rejects(
+        () => confirmCloudHandler(trustedEvent, invalid, { runId: "r1" }),
+        /Approval must be a literal boolean/
+      );
+    }
+
+    await assert.rejects(
+      () => confirmStepHandler(trustedEvent, true, "bad-token"),
+      /Invalid confirmation token/
+    );
   });
 });

@@ -7,6 +7,14 @@ const CONFIRM_TIMEOUT_MS = 15000,
   EXECUTION_TIMEOUT_MS = 6000,
   OVERLAY_DISMISS_MS = 1200;
 
+function hasTargetWindowChanged(beforeObs, afterObs) {
+  if (!beforeObs || !afterObs) return false;
+  if ((beforeObs.windowTitle || "") !== (afterObs.windowTitle || "")) return true;
+  if ((beforeObs.processName || "") !== (afterObs.processName || "")) return true;
+  if (String(beforeObs.hwnd ?? "") !== String(afterObs.hwnd ?? "")) return true;
+  return false;
+}
+
 class CommandHandler {
   constructor({
     execute = executeAction,
@@ -63,16 +71,16 @@ class CommandHandler {
     clearTimeout(this.dismissTimer);
     this.dismissTimer = setTimeout(() => this._notifyOverlay(null), ms);
   }
-  _cancelPendingEntry(pending, { timedOut = false } = {}) {
+  _cancelPendingEntry(pending, { timedOut = false, reason, error } = {}) {
     this.pending = null;
     clearTimeout(pending.timer);
     pending.controller.abort();
-    const reason = timedOut ? "Confirmation timed out" : undefined;
+    const resolvedReason = reason || (timedOut ? "Confirmation timed out" : undefined);
     this._remember({
       text: pending.raw,
       commandId: pending.parsed.commandId,
       status: "cancelled",
-      ...(reason ? { reason } : {}),
+      ...(resolvedReason ? { reason: resolvedReason } : {}),
     });
     pending.resolve(
       timedOut
@@ -83,9 +91,20 @@ class CommandHandler {
             confirmId: pending.confirmId,
             error: "Command confirmation timed out",
           }
-        : { success: true, cancelled: true, confirmId: pending.confirmId }
+        : reason
+          ? {
+              success: false,
+              cancelled: true,
+              reason,
+              confirmId: pending.confirmId,
+              error: error || "Command confirmation cancelled",
+            }
+          : { success: true, cancelled: true, confirmId: pending.confirmId }
     );
-    this._notifyOverlay({ state: "cancelled", text: timedOut ? "timed out" : "cancelled" });
+    this._notifyOverlay({
+      state: "cancelled",
+      text: timedOut ? "timed out" : reason || "cancelled",
+    });
     this._dismissAfter(800);
   }
   cancelPending() {
@@ -95,6 +114,7 @@ class CommandHandler {
     return true;
   }
   confirmPending(approved, confirmId) {
+    if (typeof approved !== "boolean") return false;
     const pending = this.pending;
     if (!pending) return false;
     if (confirmId !== undefined && pending.confirmId !== confirmId) return false;
@@ -102,6 +122,38 @@ class CommandHandler {
       this._cancelPendingEntry(pending);
       return true;
     }
+
+    const recheckObservation = this.getObservation();
+    if (recheckObservation?.sensitiveContext || recheckObservation?.uiaUnavailable) {
+      this.pending = null;
+      clearTimeout(pending.timer);
+      pending.controller.abort();
+      const reason =
+        "Sensitive window detected or UIA unavailable during pre-dispatch revalidation.";
+      this._remember({
+        text: pending.raw,
+        commandId: pending.parsed.commandId,
+        status: "blocked",
+        reason,
+      });
+      this._notifyOverlay({ state: "blocked", text: "blocked" });
+      this._dismissAfter(OVERLAY_DISMISS_MS);
+      pending.resolve({
+        blocked: true,
+        reason,
+        commandId: pending.parsed.commandId,
+      });
+      return false;
+    }
+
+    if (hasTargetWindowChanged(pending.observation, recheckObservation)) {
+      this._cancelPendingEntry(pending, {
+        reason: "target_changed",
+        error: "Target window changed after confirmation",
+      });
+      return false;
+    }
+
     this.pending = null;
     clearTimeout(pending.timer);
     this._executeCommand(pending.parsed, pending.raw, pending.controller).then(pending.resolve);
@@ -185,7 +237,7 @@ class CommandHandler {
     const confirmId = randomUUID();
     return new Promise((resolve) => {
       const controller = new AbortController(),
-        pending = { confirmId, parsed, raw, resolve, controller, timer: null };
+        pending = { confirmId, parsed, raw, observation, resolve, controller, timer: null };
       this.pending = pending;
       pending.timer = setTimeout(() => {
         if (this.pending !== pending) return;

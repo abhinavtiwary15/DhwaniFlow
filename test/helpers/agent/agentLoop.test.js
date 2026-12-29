@@ -70,7 +70,7 @@ describe("SkydiveAgentLoop", () => {
   test("executes multi-step plan to completion in active mode and attaches post-action verification", async () => {
     const loop = new SkydiveAgentLoop();
     let stepCalls = 0;
-    let obsCalls = 0;
+    let execCalls = 0;
     let capturedHistory = null;
 
     const result = await loop.run({
@@ -78,9 +78,8 @@ describe("SkydiveAgentLoop", () => {
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
       observe: async () => {
-        obsCalls += 1;
         return {
-          windowTitle: obsCalls >= 2 ? "Editor - Saved" : "Editor",
+          windowTitle: execCalls >= 1 ? "Editor - Saved" : "Editor",
           processName: "notepad",
           sensitiveContext: false,
           elements: [{ id: 1, type: "Button", name: "Save", cx: 50, cy: 60 }],
@@ -97,7 +96,15 @@ describe("SkydiveAgentLoop", () => {
         capturedHistory = history.slice();
         return { action: "done", summary: "Saved file" };
       },
-      execute: async () => ({ success: true }),
+      execute: async () => {
+        execCalls += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          loop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
     });
 
     assert.equal(result.status, "done");
@@ -123,7 +130,21 @@ describe("SkydiveAgentLoop", () => {
     const result = await loop.run({
       goal: "open notepad",
       agentMode: "active",
-      onUpdate: (u) => updates.push(u),
+      observe: async () => ({
+        windowTitle: "Desktop",
+        processName: "explorer",
+        sensitiveContext: false,
+        elements: [],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      onUpdate: (u) => {
+        updates.push(u);
+        if (u.status === "confirm_required") {
+          loop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
     });
 
     assert.equal(result.status, "done");
@@ -369,13 +390,12 @@ describe("SkydiveAgentLoop", () => {
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
       observe: async () => ({
-        windowTitle: stepCalls === 0 ? "Desktop" : "Untitled - Notepad",
-        processName: stepCalls === 0 ? "explorer" : "notepad",
+        windowTitle: executedActions.includes("launch_app") ? "Untitled - Notepad" : "Desktop",
+        processName: executedActions.includes("launch_app") ? "notepad" : "explorer",
         sensitiveContext: false,
-        elements:
-          stepCalls === 0
-            ? []
-            : [{ id: 1, type: "Edit", name: "Text Editor", cx: 400, cy: 300 }],
+        elements: !executedActions.includes("launch_app")
+          ? []
+          : [{ id: 1, type: "Edit", name: "Text Editor", cx: 400, cy: 300 }],
         screenshotBase64: "",
         screenWidth: 1280,
         screenHeight: 720,
@@ -410,11 +430,12 @@ describe("SkydiveAgentLoop", () => {
       onUpdate: (u) => {
         updates.push(u);
         if (u.status === "confirm_required") {
-          sawConfirmPause = true;
-          assert.equal(u.action.action, "type");
-          assert.equal(u.action.pressEnter, true);
-          // Verify type has NOT executed before confirmation
-          assert.deepEqual(executedActions, ["launch_app", "click"]);
+          if (u.action.action === "type") {
+            sawConfirmPause = true;
+            assert.equal(u.action.pressEnter, true);
+            // Verify type has NOT executed before confirmation
+            assert.deepEqual(executedActions, ["launch_app", "click"]);
+          }
           assert.equal(loop.confirmStep(true, { runId: u.runId, step: u.step }), true);
         }
       },
@@ -435,7 +456,7 @@ describe("SkydiveAgentLoop", () => {
     try {
       clearTaskSessions();
       const loop = new SkydiveAgentLoop();
-      let obsCalls = 0;
+      let execCalls = 0;
       let planCalls = 0;
       const updates = [];
 
@@ -444,9 +465,8 @@ describe("SkydiveAgentLoop", () => {
         agentMode: "active",
         vlmModel: "qwen2.5vl:7b",
         observe: async () => {
-          obsCalls += 1;
           return {
-            windowTitle: `Window-${obsCalls}`,
+            windowTitle: `Window-${execCalls}`,
             processName: "notepad",
             sensitiveContext: false,
             elements: [{ id: 1, type: "Button", name: "Save", cx: 50, cy: 60 }],
@@ -462,8 +482,16 @@ describe("SkydiveAgentLoop", () => {
           }
           return { action: "done", summary: "Completed both steps" };
         },
-        execute: async () => ({ success: true }),
-        onUpdate: (u) => updates.push(u),
+        execute: async () => {
+          execCalls += 1;
+          return { success: true };
+        },
+        onUpdate: (u) => {
+          updates.push(u);
+          if (u.status === "confirm_required") {
+            loop.confirmStep(true, { runId: u.runId, step: u.step });
+          }
+        },
       });
 
       assert.equal(result.status, "done");
@@ -519,6 +547,11 @@ describe("SkydiveAgentLoop", () => {
         return { action: "done", summary: "Done" };
       },
       execute: async () => ({ success: true }),
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          loop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
     });
 
     assert.equal(result.status, "done");
@@ -562,7 +595,12 @@ describe("SkydiveAgentLoop", () => {
         return { action: "done", summary: "Recovered" };
       },
       execute: async () => ({ success: true }),
-      onUpdate: (u) => updates.push(u),
+      onUpdate: (u) => {
+        updates.push(u);
+        if (u.status === "confirm_required") {
+          loop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
     });
 
     assert.equal(result.status, "done");
@@ -571,8 +609,8 @@ describe("SkydiveAgentLoop", () => {
     assert.equal(recoveringEvent.recoveryAttempt, 1);
     assert.ok(Array.isArray(recoveringEvent.plan));
     assert.equal(observeOpts[0].forceVision, false);
-    // Step 2 observation (index 2, after step 1 obs and post-action obs) must have forceVision: true
-    assert.equal(observeOpts[2].forceVision, true);
+    // Step 2 observation (after step 1 obs, pre-dispatch recheck, and post-action obs) must have forceVision: true
+    assert.equal(observeOpts[3].forceVision, true);
     assert.equal(secondPlanHistory[0].verificationStatus, "no_effect");
     assert.ok(secondPlanHistory[0].recoveryHint.includes("no_effect"));
   });
@@ -603,12 +641,234 @@ describe("SkydiveAgentLoop", () => {
         button: "left",
       }),
       execute: async () => ({ success: true }),
-      onUpdate: (u) => updates.push(u),
+      onUpdate: (u) => {
+        updates.push(u);
+        if (u.status === "confirm_required") {
+          loop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
     });
 
     assert.equal(result.status, "failed");
     assert.equal(result.reason, "recovery_limit_reached");
     assert.equal(result.steps, 3);
     assert.equal(updates.filter((u) => u.status === "recovering").length, 2);
+  });
+
+  test("fast-path in tutor mode stays read-only and emits tutor_suggestion without executing", async () => {
+    let executed = 0;
+    const loop = new SkydiveAgentLoop({
+      executeCommand: async () => {
+        executed += 1;
+        return { success: true };
+      },
+    });
+    const updates = [];
+    const result = await loop.run({
+      goal: "open notepad",
+      agentMode: "tutor",
+      observe: async () => ({
+        windowTitle: "Desktop",
+        processName: "explorer",
+        sensitiveContext: false,
+        elements: [],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      onUpdate: (u) => updates.push(u),
+    });
+
+    assert.equal(result.status, "tutor_suggestion");
+    assert.equal(result.fastPath, true);
+    assert.equal(executed, 0);
+    assert.ok(updates.some((u) => u.status === "tutor_suggestion"));
+  });
+
+  test("consequential fast-path, model click (Send/Delete), and background mode dispatch 0 actions on deny", async () => {
+    // 1. Typed fast-path consequential command denied
+    let fastExecuted = 0;
+    const fastLoop = new SkydiveAgentLoop({
+      executeCommand: async () => {
+        fastExecuted += 1;
+        return { success: true };
+      },
+    });
+    const fastRes = await fastLoop.run({
+      goal: "open notepad",
+      agentMode: "active",
+      observe: async () => ({
+        windowTitle: "Desktop",
+        processName: "explorer",
+        sensitiveContext: false,
+        elements: [],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          assert.equal(fastLoop.confirmStep(false, { runId: u.runId, step: u.step }), true);
+        }
+      },
+    });
+    assert.equal(fastRes.status, "cancelled");
+    assert.equal(fastExecuted, 0);
+
+    // 2. Model click "Send" denied
+    let clickExecuted = 0;
+    const clickLoop = new SkydiveAgentLoop();
+    const clickRes = await clickLoop.run({
+      goal: "send message",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        windowTitle: "Mail",
+        processName: "thunderbird",
+        sensitiveContext: false,
+        elements: [{ id: 1, type: "Button", name: "Send", cx: 100, cy: 200 }],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Send",
+        x: 100,
+        y: 200,
+        button: "left",
+      }),
+      execute: async () => {
+        clickExecuted += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          assert.equal(clickLoop.confirmStep(false, { runId: u.runId, step: u.step }), true);
+        }
+      },
+    });
+    assert.equal(clickRes.status, "cancelled");
+    assert.equal(clickExecuted, 0);
+
+    // 3. Background mode fast-path routes through execute(...) and dispatches 0 actions on deny, 1 on approve
+    let bgExecuted = 0;
+    let bgActionSeen = null;
+    const bgLoop = new SkydiveAgentLoop();
+    const bgRes = await bgLoop.run({
+      goal: "open notepad",
+      executionMode: "background",
+      agentMode: "active",
+      observe: async () => ({
+        windowTitle: "Desktop",
+        processName: "explorer",
+        sensitiveContext: false,
+        elements: [],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      execute: async (action) => {
+        bgExecuted += 1;
+        bgActionSeen = action;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          bgLoop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+    assert.equal(bgRes.status, "done");
+    assert.equal(bgRes.executionMode, "background");
+    assert.equal(bgExecuted, 1);
+    assert.equal(bgActionSeen.action, "launch_app");
+    assert.equal(bgActionSeen.appName, "notepad");
+  });
+
+  test("rejects non-boolean approvals, expires prompt on confirmTimeoutMs, and aborts on target_changed", async () => {
+    // 1. Expired confirmation prompt resolves false with 0 actions
+    let expiredExecuted = 0;
+    const expLoop = new SkydiveAgentLoop();
+    const expRes = await expLoop.run({
+      goal: "delete item",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      confirmTimeoutMs: 30,
+      observe: async () => ({
+        windowTitle: "Files",
+        processName: "explorer",
+        sensitiveContext: false,
+        elements: [{ id: 1, type: "Button", name: "Delete", cx: 20, cy: 20 }],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Delete",
+        x: 20,
+        y: 20,
+        button: "left",
+      }),
+      execute: async () => {
+        expiredExecuted += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          // Non-boolean approvals must be rejected and not resolve the prompt
+          assert.equal(expLoop.confirmStep("true", { runId: u.runId, step: u.step }), false);
+          assert.equal(expLoop.confirmStep(1, { runId: u.runId, step: u.step }), false);
+        }
+      },
+    });
+    assert.equal(expRes.status, "cancelled");
+    assert.equal(expiredExecuted, 0);
+
+    // 2. Target window changing after approval aborts dispatch with target_changed
+    let obsCalls = 0;
+    let targetChangedExecuted = 0;
+    const tcLoop = new SkydiveAgentLoop();
+    const tcRes = await tcLoop.run({
+      goal: "send email",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => {
+        obsCalls += 1;
+        return {
+          windowTitle: obsCalls === 1 ? "Compose Email" : "System Settings",
+          processName: obsCalls === 1 ? "thunderbird" : "SystemSettings",
+          hwnd: obsCalls === 1 ? "101" : "202",
+          sensitiveContext: false,
+          elements: [{ id: 1, type: "Button", name: "Send", cx: 50, cy: 50 }],
+          screenshotBase64: "",
+          screenWidth: 1280,
+          screenHeight: 720,
+        };
+      },
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Send",
+        x: 50,
+        y: 50,
+        button: "left",
+      }),
+      execute: async () => {
+        targetChangedExecuted += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          assert.equal(tcLoop.confirmStep(true, { runId: u.runId, step: u.step }), true);
+        }
+      },
+    });
+    assert.equal(tcRes.status, "cancelled");
+    assert.equal(tcRes.reason, "target_changed");
+    assert.equal(targetChangedExecuted, 0);
   });
 });

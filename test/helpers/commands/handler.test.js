@@ -280,3 +280,42 @@ test("CommandHandler: clearHistory resets history list", async () => {
   handler.clearHistory();
   assert.equal(handler.getHistory().length, 0);
 });
+
+test("CommandHandler: rejects non-boolean approvals and aborts on target window change", async () => {
+  let executed = 0;
+  let currentObs = { windowTitle: "Notepad", processName: "notepad", hwnd: "100" };
+  const handler = new CommandHandler({
+    execute: async () => {
+      executed += 1;
+      return { success: true };
+    },
+    getObservation: () => currentObs,
+  });
+  const confirmEvents = [];
+  handler.setDependencies({
+    windowManager: {
+      mainWindow: {
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel, payload) => {
+            if (channel === "command-confirm-required") confirmEvents.push(payload);
+          },
+        },
+      },
+    },
+  });
+
+  const p1 = handler.handleTranscript("chrome kholo");
+  const { confirmId } = confirmEvents[0];
+  assert.equal(handler.confirmPending("true", confirmId), false);
+  assert.equal(handler.confirmPending(1, confirmId), false);
+  assert.equal(executed, 0);
+
+  // Target window changes before affirmative approval
+  currentObs = { windowTitle: "PowerShell", processName: "powershell", hwnd: "200" };
+  assert.equal(handler.confirmPending(true, confirmId), false);
+  const res1 = await p1;
+  assert.equal(res1.cancelled, true);
+  assert.equal(res1.reason, "target_changed");
+  assert.equal(executed, 0);
+});

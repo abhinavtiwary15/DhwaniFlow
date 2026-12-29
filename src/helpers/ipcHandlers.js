@@ -279,9 +279,17 @@ class IPCHandlers {
     ipcMain.handle("cancel-voice-command", () => ({
       cancelled: commandHandler.cancelPending(),
     }));
-    ipcMain.handle("confirm-voice-command", (_event, approved, confirmId) => ({
-      confirmed: commandHandler.confirmPending(Boolean(approved), confirmId),
-    }));
+    ipcMain.handle("confirm-voice-command", (_event, approved, confirmId) => {
+      if (typeof approved !== "boolean") {
+        throw new Error("Approval must be a literal boolean");
+      }
+      if (confirmId !== undefined && confirmId !== null && typeof confirmId !== "string") {
+        throw new Error("Invalid confirmId");
+      }
+      return {
+        confirmed: commandHandler.confirmPending(approved, confirmId ?? undefined),
+      };
+    });
     ipcMain.handle("get-command-history", () => commandHandler.getHistory());
     ipcMain.handle("clear-command-history", () => commandHandler.clearHistory());
     ipcMain.handle("get-command-keyterms", () => getCommandKeyterms());

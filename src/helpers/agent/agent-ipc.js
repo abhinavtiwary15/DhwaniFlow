@@ -93,12 +93,32 @@ function registerAgentIpc({
 
   ipcMain.handle("agent:confirm-step", async (event, approved, token) => {
     validateSender(event);
-    return { ok: taskManager.confirmStep(Boolean(approved), token) };
+    if (typeof approved !== "boolean") {
+      throw new Error("Approval must be a literal boolean");
+    }
+    if (
+      token !== undefined &&
+      token !== null &&
+      (typeof token !== "object" || Array.isArray(token))
+    ) {
+      throw new Error("Invalid confirmation token");
+    }
+    return { ok: taskManager.confirmStep(approved, token) };
   });
 
   ipcMain.handle("agent:confirm-cloud-consent", async (event, approved, token) => {
     validateSender(event);
-    return { ok: taskManager.confirmCloudConsent(Boolean(approved), token) };
+    if (typeof approved !== "boolean") {
+      throw new Error("Approval must be a literal boolean");
+    }
+    if (
+      token !== undefined &&
+      token !== null &&
+      (typeof token !== "object" || Array.isArray(token))
+    ) {
+      throw new Error("Invalid confirmation token");
+    }
+    return { ok: taskManager.confirmCloudConsent(approved, token) };
   });
 
   ipcMain.handle("agent:get-status", async (event) => {

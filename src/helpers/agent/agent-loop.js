@@ -4,7 +4,7 @@ const { spawn } = require("node:child_process");
 const { app, screen } = require("electron");
 const { observeScreen } = require("./screen-observer");
 const { planNextAction } = require("./vlm-client");
-const { evaluateActionSafety } = require("./safety-policy");
+const { evaluateActionSafety, evaluateCommandSafety } = require("./safety-policy");
 const { routeDecision, resolveInferenceTarget } = require("./smart-router");
 const {
   decomposeGoal,
@@ -18,6 +18,56 @@ const { executeAction } = require("../commands/executor");
 const { commandHandler } = require("../commands/handler");
 
 const MUTATING_ACTIONS = new Set(["click", "type", "launch_app", "hotkey"]);
+const DEFAULT_CONFIRM_TIMEOUT_MS = 60000;
+
+function hasTargetWindowChanged(beforeObs, afterObs) {
+  if (!beforeObs || !afterObs) return true;
+  if ((beforeObs.windowTitle || "") !== (afterObs.windowTitle || "")) return true;
+  if ((beforeObs.processName || "") !== (afterObs.processName || "")) return true;
+  if (String(beforeObs.hwnd ?? "") !== String(afterObs.hwnd ?? "")) return true;
+  return false;
+}
+
+function revalidateBeforeDispatch(beforeObs, afterObs) {
+  if (!afterObs || afterObs.sensitiveContext || afterObs.uiaUnavailable) {
+    return {
+      ok: false,
+      status: "blocked",
+      reason: "sensitive_context",
+      message: "Sensitive window detected or UIA unavailable during pre-dispatch revalidation.",
+    };
+  }
+  if (hasTargetWindowChanged(beforeObs, afterObs)) {
+    return {
+      ok: false,
+      status: "cancelled",
+      reason: "target_changed",
+      message: "Target window changed after confirmation; action aborted.",
+    };
+  }
+  return { ok: true };
+}
+
+function mapFastMatchToAction(fastMatch) {
+  const commandId = fastMatch?.commandId;
+  const params = fastMatch?.params || {};
+  switch (commandId) {
+    case "open_app":
+      return { action: "launch_app", appName: params.appKey || "" };
+    case "type_text":
+      return { action: "type", text: params.text || "", pressEnter: false };
+    case "press":
+      return { action: "hotkey", keys: [String(params.key || "").toLowerCase()] };
+    case "copy":
+      return { action: "hotkey", keys: ["ctrl", "c"] };
+    case "select_all":
+      return { action: "hotkey", keys: ["ctrl", "a"] };
+    case "close_tab":
+      return { action: "hotkey", keys: ["ctrl", "w"] };
+    default:
+      return { action: commandId, params };
+  }
+}
 
 function hasObservationChanged(beforeObs, afterObs) {
   if (!beforeObs || !afterObs) return true;
@@ -197,9 +247,10 @@ class SkydiveAgentLoop {
   }
 
   confirmStep(approved, token) {
+    if (typeof approved !== "boolean") return false;
     if (!this.pendingConfirmation) return false;
     if (token !== undefined && token !== null) {
-      if (typeof token !== "object") return false;
+      if (typeof token !== "object" || Array.isArray(token)) return false;
       if (token.runId !== undefined && token.runId !== this.pendingConfirmation.runId) {
         return false;
       }
@@ -207,26 +258,46 @@ class SkydiveAgentLoop {
         return false;
       }
     }
-    this.pendingConfirmation.resolve(Boolean(approved));
+    const pending = this.pendingConfirmation;
     this.pendingConfirmation = null;
+    pending.resolve(approved);
     return true;
   }
 
-  _waitForConfirmation(runId, step) {
+  _waitForConfirmation(runId, step, confirmTimeoutMs = DEFAULT_CONFIRM_TIMEOUT_MS) {
     return new Promise((resolve) => {
-      this.pendingConfirmation = { resolve, runId, step };
+      const timeoutMs =
+        Number.isFinite(confirmTimeoutMs) && confirmTimeoutMs > 0
+          ? confirmTimeoutMs
+          : DEFAULT_CONFIRM_TIMEOUT_MS;
+      let settled = false;
+      let timer = null;
+      const finish = (approved) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.pendingConfirmation?.resolve === finish) {
+          this.pendingConfirmation = null;
+        }
+        resolve(approved);
+      };
+      timer = setTimeout(() => {
+        finish(false);
+      }, timeoutMs);
+      this.pendingConfirmation = { resolve: finish, runId, step };
     });
   }
 
   confirmCloudConsent(approved, token) {
+    if (typeof approved !== "boolean") return false;
     if (!this.pendingCloudConsent) return false;
     if (token !== undefined && token !== null) {
-      if (typeof token !== "object") return false;
+      if (typeof token !== "object" || Array.isArray(token)) return false;
       if (token.runId !== undefined && token.runId !== this.pendingCloudConsent.runId) {
         return false;
       }
     }
-    this.pendingCloudConsent.resolve(Boolean(approved));
+    this.pendingCloudConsent.resolve(approved);
     this.pendingCloudConsent = null;
     return true;
   }
@@ -255,6 +326,7 @@ class SkydiveAgentLoop {
     selectiveVision = false,
     verifyAfterAction = true,
     maxRecoveryAttempts = 2,
+    confirmTimeoutMs = DEFAULT_CONFIRM_TIMEOUT_MS,
     onUpdate,
     observe = observeScreen,
     plan = planNextAction,
@@ -323,7 +395,7 @@ class SkydiveAgentLoop {
       // 1. Smart Router Tier 1: Local Fast-Path (<50ms deterministic command tier)
       const initialRoute = routeDecision({
         goal,
-        agentMode,
+        agentMode: "active",
         vlmEndpoint,
         vlmModel,
         cloudEndpoint,
@@ -337,15 +409,145 @@ class SkydiveAgentLoop {
 
       if (initialRoute.tier === 1 && initialRoute.target === "local_command") {
         const fastMatch = initialRoute.command;
+        const fastStep = 1;
+        emit({ status: "observing", step: fastStep, message: "Checking screen context..." });
+        let fastObservation = await callObserve({
+          includeScreenshot: false,
+          selectiveVision: true,
+          forceVision: false,
+          screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
+        });
+        if (controller.signal.aborted) {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, "Cancelled by user");
+          }
+          await persistSession("cancelled", { fastPath: true });
+          emit({ status: "cancelled", message: "Stopped by user" });
+          return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
+        }
+
+        const fastSafety = evaluateCommandSafety(fastMatch, fastObservation, {
+          agentMode,
+          executionMode: mode,
+        });
+
+        if (fastSafety.decision === "block") {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, fastSafety.reason);
+          }
+          await persistSession("blocked", { error: fastSafety.reason, fastPath: true });
+          emit({ status: "blocked", step: fastStep, message: fastSafety.reason });
+          return {
+            status: "blocked",
+            runId,
+            executionMode: mode,
+            reason: fastSafety.reason,
+            steps: history.length,
+            plan: taskPlan,
+          };
+        }
+
+        if (fastSafety.decision === "tutor_highlight") {
+          const fastAction = mapFastMatchToAction(fastMatch);
+          const annotation = {
+            runId,
+            step: fastStep,
+            action: fastAction.action,
+            targetBounds: null,
+            x: null,
+            y: null,
+            label: fastMatch.params?.appKey || fastMatch.commandId,
+            stepCue: fastSafety.reason,
+            displayBounds: fastObservation?.displayBounds || null,
+            windowTitle: fastObservation?.windowTitle || "",
+          };
+          await persistSession("tutor_suggestion", { fastPath: true });
+          emit({
+            status: "tutor_suggestion",
+            step: fastStep,
+            action: fastAction,
+            annotation,
+            message: fastSafety.reason,
+          });
+          return {
+            status: "tutor_suggestion",
+            runId,
+            executionMode: mode,
+            fastPath: true,
+            action: fastAction,
+            annotation,
+            steps: 1,
+            plan: taskPlan,
+          };
+        }
+
+        if (fastSafety.decision === "confirm") {
+          const fastAction = mapFastMatchToAction(fastMatch);
+          const confirmationPromise = this._waitForConfirmation(runId, fastStep, confirmTimeoutMs);
+          emit({
+            status: "confirm_required",
+            step: fastStep,
+            action: fastAction,
+            message: fastSafety.reason,
+          });
+          const approved = await confirmationPromise;
+          if (!approved || controller.signal.aborted) {
+            if (currentStep) {
+              taskPlan = failStep(taskPlan, currentStep.id, "Action declined or cancelled");
+            }
+            await persistSession("cancelled", { fastPath: true });
+            emit({ status: "cancelled", step: fastStep, message: "Action declined or cancelled" });
+            return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
+          }
+
+          const recheckObservation = await callObserve({
+            includeScreenshot: false,
+            selectiveVision: true,
+            forceVision: false,
+            screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
+          });
+          const recheck = revalidateBeforeDispatch(fastObservation, recheckObservation);
+          if (!recheck.ok) {
+            if (currentStep) {
+              taskPlan = failStep(taskPlan, currentStep.id, recheck.reason);
+            }
+            await persistSession(recheck.status, {
+              reason: recheck.reason,
+              error: recheck.message,
+              fastPath: true,
+            });
+            emit({
+              status: recheck.status,
+              step: fastStep,
+              reason: recheck.reason,
+              message: recheck.message,
+            });
+            return {
+              status: recheck.status,
+              runId,
+              executionMode: mode,
+              reason: recheck.reason,
+              steps: history.length,
+              plan: taskPlan,
+            };
+          }
+          fastObservation = recheckObservation;
+        }
+
         emit({ status: "fast_path", message: `Fast-path: ${fastMatch.commandId}` });
         const cmd = { commandId: fastMatch.commandId, params: fastMatch.params || {} };
-        const fastRes =
-          typeof this.deps.executeCommand === "function"
-            ? await this.deps.executeCommand(cmd)
-            : await executeAction(cmd, {
-                clipboardManager: this.deps.clipboardManager,
-                signal: controller.signal,
-              });
+        let fastRes;
+        if (mode === "background") {
+          fastRes = await runExecute(mapFastMatchToAction(fastMatch), controller.signal, fastObservation);
+        } else {
+          fastRes =
+            typeof this.deps.executeCommand === "function"
+              ? await this.deps.executeCommand(cmd)
+              : await executeAction(cmd, {
+                  clipboardManager: this.deps.clipboardManager,
+                  signal: controller.signal,
+                });
+        }
         if (typeof commandHandler?._remember === "function") {
           commandHandler._remember({
             text: goal,
@@ -629,8 +831,9 @@ class SkydiveAgentLoop {
           };
         }
 
+        let activeObservation = observation;
         if (safety.decision === "confirm") {
-          const confirmationPromise = this._waitForConfirmation(runId, step);
+          const confirmationPromise = this._waitForConfirmation(runId, step, confirmTimeoutMs);
           emit({
             status: "confirm_required",
             step,
@@ -646,10 +849,26 @@ class SkydiveAgentLoop {
             emit({ status: "cancelled", step, message: "Action declined or cancelled" });
             return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
           }
+          const recheckObservation = await callObserve({
+            includeScreenshot: false,
+            selectiveVision: true,
+            forceVision: false,
+            screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
+          });
+          const recheck = revalidateBeforeDispatch(observation, recheckObservation);
+          if (!recheck.ok) {
+            if (currentStep) {
+              taskPlan = failStep(taskPlan, currentStep.id, recheck.reason);
+            }
+            await persistSession(recheck.status, { reason: recheck.reason, error: recheck.message });
+            emit({ status: recheck.status, step, reason: recheck.reason, message: recheck.message });
+            return { status: recheck.status, runId, executionMode: mode, reason: recheck.reason, steps: history.length, plan: taskPlan };
+          }
+          activeObservation = recheckObservation;
         }
 
         emit({ status: "executing", step, action, message: `Step ${step}: ${action.action}` });
-        const execResult = await runExecute(action, controller.signal, observation);
+        const execResult = await runExecute(action, controller.signal, activeObservation);
         if (mode !== "background") {
           lastCursor = safeCursorPoint();
         }
