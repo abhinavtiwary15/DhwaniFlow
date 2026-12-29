@@ -46,6 +46,16 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
     step?: number;
     endpoint?: string;
     hasScreenshot?: boolean;
+    recoveryReason?: string;
+    recoveryAttempt?: number;
+    plan?: Array<{
+      id: string;
+      index: number;
+      title: string;
+      status: string;
+      attempts?: number;
+      error?: string;
+    }>;
   } | null>(null);
   const [agentRunning, setAgentRunning] = useState(false);
   const [pendingCommand, setPendingCommand] = useState<{
@@ -107,10 +117,12 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
       const res = await window.electronAPI?.agentRun?.(agentGoal.trim());
       if (res) {
         setAgentStatus({
+          runId: res.runId,
           status: res.status,
           summary: res.summary,
           error: res.error || res.reason,
           step: res.steps,
+          plan: res.plan,
         });
       }
     } catch (err: any) {
@@ -388,47 +400,96 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                   </div>
                 )}
                 {agentStatus && agentStatus.status !== "cloud_consent_required" && (
-                  <div className="mt-2 flex items-center justify-between rounded-lg border border-border/50 bg-card/30 px-3 py-1.5 text-[11px] text-muted-foreground">
-                    <span>
-                      [{agentStatus.status}]{" "}
-                      {agentStatus.message || agentStatus.summary || agentStatus.error || ""}
-                    </span>
-                    {agentStatus.status === "confirm_required" && (
-                      <div className="flex gap-1.5">
+                  <div className="mt-2 rounded-lg border border-border/50 bg-card/30 px-3 py-1.5 text-[11px] text-muted-foreground">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5">
+                        {agentStatus.status === "recovering" && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-500">
+                            recovering
+                            {agentStatus.recoveryAttempt ? ` #${agentStatus.recoveryAttempt}` : ""}
+                          </span>
+                        )}
+                        <span>
+                          [{agentStatus.status}]{" "}
+                          {agentStatus.message ||
+                            agentStatus.recoveryReason ||
+                            agentStatus.summary ||
+                            agentStatus.error ||
+                            ""}
+                        </span>
+                      </span>
+                      {agentStatus.status === "confirm_required" && (
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void window.electronAPI?.agentConfirmStep?.(true, {
+                                runId: agentStatus.runId,
+                                step: agentStatus.step,
+                              })
+                            }
+                            className="rounded bg-primary px-2 py-0.5 text-[11px] text-primary-foreground"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void window.electronAPI?.agentConfirmStep?.(false, {
+                                runId: agentStatus.runId,
+                                step: agentStatus.step,
+                              })
+                            }
+                            className="rounded bg-muted px-2 py-0.5 text-[11px] text-foreground"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      )}
+                      {agentStatus.status === "tutor_suggestion" && (
                         <button
                           type="button"
-                          onClick={() =>
-                            void window.electronAPI?.agentConfirmStep?.(true, {
-                              runId: agentStatus.runId,
-                              step: agentStatus.step,
-                            })
-                          }
-                          className="rounded bg-primary px-2 py-0.5 text-[11px] text-primary-foreground"
+                          onClick={() => void (window.electronAPI as any)?.agentHideGuide?.()}
+                          className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted/80"
                         >
-                          Approve
+                          Clear Guide
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void window.electronAPI?.agentConfirmStep?.(false, {
-                              runId: agentStatus.runId,
-                              step: agentStatus.step,
-                            })
-                          }
-                          className="rounded bg-muted px-2 py-0.5 text-[11px] text-foreground"
-                        >
-                          Decline
-                        </button>
-                      </div>
-                    )}
-                    {agentStatus.status === "tutor_suggestion" && (
-                      <button
-                        type="button"
-                        onClick={() => void (window.electronAPI as any)?.agentHideGuide?.()}
-                        className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted/80"
-                      >
-                        Clear Guide
-                      </button>
+                      )}
+                    </div>
+                    {Array.isArray(agentStatus.plan) && agentStatus.plan.length > 0 && (
+                      <ul className="mt-1.5 space-y-0.5 border-t border-border/40 pt-1.5">
+                        {agentStatus.plan.map((p) => {
+                          const marker =
+                            p.status === "done"
+                              ? "[x]"
+                              : p.status === "in_progress"
+                                ? "[>]"
+                                : p.status === "failed"
+                                  ? "[!]"
+                                  : "[ ]";
+                          return (
+                            <li
+                              key={p.id}
+                              className="flex items-center gap-1.5 text-[10px] text-muted-foreground"
+                            >
+                              <span className="font-mono">{marker}</span>
+                              <span
+                                className={
+                                  p.status === "done"
+                                    ? "line-through opacity-70"
+                                    : p.status === "in_progress"
+                                      ? "font-medium text-foreground"
+                                      : p.status === "failed"
+                                        ? "text-destructive"
+                                        : ""
+                                }
+                              >
+                                {p.title}
+                              </span>
+                            </li>
+                          );
+                        })}
+                      </ul>
                     )}
                   </div>
                 )}

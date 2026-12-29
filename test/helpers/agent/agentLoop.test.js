@@ -6,6 +6,10 @@ const assert = require("node:assert/strict");
 const { SkydiveAgentLoop, executeAgentAction } = require("../../../src/helpers/agent/agent-loop");
 const { validateAndResolveAction } = require("../../../src/helpers/agent/action-schema");
 const { commandHandler } = require("../../../src/helpers/commands/handler");
+const { getTaskSession, clearTaskSessions } = require("../../../src/helpers/agent/task-store");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
 describe("SkydiveAgentLoop", () => {
   test("returns tutor_suggestion without executing in default tutor mode", async () => {
@@ -422,5 +426,189 @@ describe("SkydiveAgentLoop", () => {
     assert.deepEqual(launchedApps, [{ commandId: "open_app", params: { appKey: "notepad" } }]);
     assert.deepEqual(executedActions, ["launch_app", "click", "type"]);
     assert.ok(updates.some((u) => u.status === "confirm_required"));
+  });
+
+  test("decomposes multi-step goal, tracks plan progress, and persists task session", async () => {
+    const tmpFile = path.join(os.tmpdir(), `dhwaniflow-agent-tasks-${Date.now()}.json`);
+    const prevTasksFile = process.env.DHWANIFLOW_AGENT_TASKS_FILE;
+    process.env.DHWANIFLOW_AGENT_TASKS_FILE = tmpFile;
+    try {
+      clearTaskSessions();
+      const loop = new SkydiveAgentLoop();
+      let obsCalls = 0;
+      let planCalls = 0;
+      const updates = [];
+
+      const result = await loop.run({
+        goal: "click save then close dialog",
+        agentMode: "active",
+        vlmModel: "qwen2.5vl:7b",
+        observe: async () => {
+          obsCalls += 1;
+          return {
+            windowTitle: `Window-${obsCalls}`,
+            processName: "notepad",
+            sensitiveContext: false,
+            elements: [{ id: 1, type: "Button", name: "Save", cx: 50, cy: 60 }],
+            screenshotBase64: "",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        },
+        plan: async () => {
+          planCalls += 1;
+          if (planCalls === 1) {
+            return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left" };
+          }
+          return { action: "done", summary: "Completed both steps" };
+        },
+        execute: async () => ({ success: true }),
+        onUpdate: (u) => updates.push(u),
+      });
+
+      assert.equal(result.status, "done");
+      assert.ok(Array.isArray(result.plan));
+      assert.equal(result.plan.length, 2);
+      assert.equal(result.plan[0].status, "done");
+      assert.equal(result.plan[1].status, "done");
+      assert.ok(updates.every((u) => Array.isArray(u.plan) && u.plan.length === 2));
+
+      const saved = getTaskSession(result.runId);
+      assert.ok(saved);
+      assert.equal(saved.status, "done");
+      assert.equal(saved.plan.length, 2);
+      assert.equal(saved.planSummary.done, 2);
+    } finally {
+      if (prevTasksFile === undefined) delete process.env.DHWANIFLOW_AGENT_TASKS_FILE;
+      else process.env.DHWANIFLOW_AGENT_TASKS_FILE = prevTasksFile;
+      try {
+        fs.unlinkSync(tmpFile);
+      } catch {}
+    }
+  });
+
+  test("tracks screenshotBudgetRemaining and increments screenshotBudgetUsed", async () => {
+    const loop = new SkydiveAgentLoop();
+    const observeOptsSeen = [];
+    let stepCalls = 0;
+
+    const result = await loop.run({
+      goal: "click button and finish",
+      agentMode: "active",
+      screenshotBudget: 2,
+      selectiveVision: true,
+      observe: async (opts) => {
+        observeOptsSeen.push(opts);
+        const isPostVerify = opts?.includeScreenshot === false;
+        return {
+          windowTitle: `Win-${observeOptsSeen.length}`,
+          processName: "notepad",
+          sensitiveContext: false,
+          elements: [{ id: 1, type: "Button", name: "Ok", cx: 10, cy: 20 }],
+          screenshotBase64: isPostVerify ? "" : "ZmFrZQ==",
+          screenshotSent: !isPostVerify,
+          screenWidth: 1280,
+          screenHeight: 720,
+        };
+      },
+      plan: async () => {
+        stepCalls += 1;
+        if (stepCalls === 1) {
+          return { action: "click", elementId: 1, targetName: "Ok", x: 10, y: 20, button: "left" };
+        }
+        return { action: "done", summary: "Done" };
+      },
+      execute: async () => ({ success: true }),
+    });
+
+    assert.equal(result.status, "done");
+    assert.equal(result.screenshotBudgetUsed, 2);
+    assert.equal(observeOptsSeen[0].screenshotBudgetRemaining, 2);
+    assert.equal(observeOptsSeen[0].selectiveVision, true);
+    assert.equal(observeOptsSeen[1].includeScreenshot, false);
+    assert.equal(observeOptsSeen[2].screenshotBudgetRemaining, 1);
+  });
+
+  test("detects no_effect, emits recovering, enables forceVision, and passes recovery hint to VLM", async () => {
+    const loop = new SkydiveAgentLoop();
+    const observeOpts = [];
+    const updates = [];
+    let stepCalls = 0;
+    let secondPlanHistory = null;
+
+    const result = await loop.run({
+      goal: "click the submit button",
+      agentMode: "active",
+      selectiveVision: true,
+      observe: async (opts) => {
+        observeOpts.push(opts);
+        return {
+          windowTitle: "Static Window",
+          processName: "notepad",
+          sensitiveContext: false,
+          elements: [{ id: 1, type: "Button", name: "Submit", cx: 50, cy: 60 }],
+          screenshotBase64: "",
+          screenshotSent: false,
+          screenWidth: 1280,
+          screenHeight: 720,
+        };
+      },
+      plan: async ({ history }) => {
+        stepCalls += 1;
+        if (stepCalls === 1) {
+          return { action: "click", elementId: 1, targetName: "Submit", x: 50, y: 60, button: "left" };
+        }
+        secondPlanHistory = history.slice();
+        return { action: "done", summary: "Recovered" };
+      },
+      execute: async () => ({ success: true }),
+      onUpdate: (u) => updates.push(u),
+    });
+
+    assert.equal(result.status, "done");
+    const recoveringEvent = updates.find((u) => u.status === "recovering");
+    assert.ok(recoveringEvent);
+    assert.equal(recoveringEvent.recoveryAttempt, 1);
+    assert.ok(Array.isArray(recoveringEvent.plan));
+    assert.equal(observeOpts[0].forceVision, false);
+    // Step 2 observation (index 2, after step 1 obs and post-action obs) must have forceVision: true
+    assert.equal(observeOpts[2].forceVision, true);
+    assert.equal(secondPlanHistory[0].verificationStatus, "no_effect");
+    assert.ok(secondPlanHistory[0].recoveryHint.includes("no_effect"));
+  });
+
+  test("fails safely with recovery_limit_reached when consecutive no_effect exceeds maxRecoveryAttempts", async () => {
+    const loop = new SkydiveAgentLoop();
+    const updates = [];
+
+    const result = await loop.run({
+      goal: "click unresponsive button",
+      agentMode: "active",
+      maxRecoveryAttempts: 2,
+      observe: async () => ({
+        windowTitle: "Frozen Window",
+        processName: "notepad",
+        sensitiveContext: false,
+        elements: [{ id: 1, type: "Button", name: "Frozen", cx: 10, cy: 10 }],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Frozen",
+        x: 10,
+        y: 10,
+        button: "left",
+      }),
+      execute: async () => ({ success: true }),
+      onUpdate: (u) => updates.push(u),
+    });
+
+    assert.equal(result.status, "failed");
+    assert.equal(result.reason, "recovery_limit_reached");
+    assert.equal(result.steps, 3);
+    assert.equal(updates.filter((u) => u.status === "recovering").length, 2);
   });
 });

@@ -253,6 +253,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("agent:confirm-cloud-consent", approved, token),
   agentGetStatus: () => ipcRenderer.invoke("agent:get-status"),
   agentHideGuide: () => ipcRenderer.invoke("agent:hide-guide"),
+  agentListTasks: (limit) => ipcRenderer.invoke("agent:list-tasks", limit),
   onAgentStepUpdate: registerListener(
     "agent-step-update",
     (callback) => (_event, payload) => callback(payload)
