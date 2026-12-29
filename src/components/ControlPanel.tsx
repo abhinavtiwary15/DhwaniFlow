@@ -18,6 +18,45 @@ import CommandSearch from "./CommandSearch";
 
 const DictionaryView = React.lazy(() => import("./DictionaryView"));
 
+const TERMINAL_AGENT_STATUSES = new Set([
+  "done",
+  "failed",
+  "cancelled",
+  "blocked",
+  "tutor_suggestion",
+]);
+
+interface AgentPlanItem {
+  id: string;
+  index: number;
+  title: string;
+  status: string;
+  attempts?: number;
+  error?: string;
+}
+
+interface AgentStatusState {
+  runId?: string;
+  goal?: string;
+  executionMode?: "foreground" | "background";
+  status?: string;
+  message?: string;
+  summary?: string;
+  error?: string;
+  step?: number;
+  endpoint?: string;
+  hasScreenshot?: boolean;
+  recoveryReason?: string;
+  recoveryAttempt?: number;
+  plan?: AgentPlanItem[];
+}
+
+interface ActiveAgentTask extends AgentStatusState {
+  runId: string;
+  status: string;
+  startedAt?: number;
+}
+
 interface ControlPanelProps {
   initialSettingsSection?: string;
 }
@@ -37,27 +76,10 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
   const [isLoading, setIsLoading] = useState(false);
   const [agentGoal, setAgentGoal] = useState("");
   const [voiceMode, setVoiceMode] = useState<"dictation" | "agent">("agent");
-  const [agentStatus, setAgentStatus] = useState<{
-    runId?: string;
-    status?: string;
-    message?: string;
-    summary?: string;
-    error?: string;
-    step?: number;
-    endpoint?: string;
-    hasScreenshot?: boolean;
-    recoveryReason?: string;
-    recoveryAttempt?: number;
-    plan?: Array<{
-      id: string;
-      index: number;
-      title: string;
-      status: string;
-      attempts?: number;
-      error?: string;
-    }>;
-  } | null>(null);
+  const [executionMode, setExecutionMode] = useState<"foreground" | "background">("foreground");
+  const [agentStatus, setAgentStatus] = useState<AgentStatusState | null>(null);
   const [agentRunning, setAgentRunning] = useState(false);
+  const [activeTasks, setActiveTasks] = useState<Record<string, ActiveAgentTask>>({});
   const [pendingCommand, setPendingCommand] = useState<{
     confirmId: string;
     commandId: string;
@@ -84,10 +106,50 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
   });
 
   useEffect(() => {
+    window.electronAPI
+      ?.agentListActiveTasks?.()
+      .then((tasks) => {
+        if (!Array.isArray(tasks) || tasks.length === 0) return;
+        setActiveTasks((prev) => {
+          const next = { ...prev };
+          for (const task of tasks) {
+            if (task?.runId) {
+              next[task.runId] = { ...next[task.runId], ...task };
+            }
+          }
+          return next;
+        });
+        const activeFg = tasks.find((task) => task?.executionMode !== "background");
+        if (activeFg) {
+          setAgentRunning(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     const dispose = window.electronAPI?.onAgentStepUpdate?.((payload) => {
-      setAgentStatus(payload);
-      if (["done", "failed", "cancelled", "blocked", "tutor_suggestion"].includes(payload?.status)) {
-        setAgentRunning(false);
+      const isTerminal = TERMINAL_AGENT_STATUSES.has(payload?.status);
+      if (payload?.runId) {
+        setActiveTasks((prev) => {
+          const next = { ...prev };
+          if (isTerminal) {
+            delete next[payload.runId];
+          } else {
+            next[payload.runId] = {
+              ...next[payload.runId],
+              ...payload,
+            };
+          }
+          return next;
+        });
+      }
+
+      if (payload?.executionMode !== "background") {
+        setAgentStatus(payload);
+        if (isTerminal) {
+          setAgentRunning(false);
+        }
       }
     });
     return () => dispose?.();
@@ -110,25 +172,68 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
 
   const handleRunAgent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!agentGoal.trim() || agentRunning) return;
-    setAgentRunning(true);
-    setAgentStatus({ status: "starting", message: "Starting Skydive agent..." });
+    const trimmedGoal = agentGoal.trim();
+    if (!trimmedGoal) return;
+    if (executionMode === "foreground" && agentRunning) return;
+
+    const mode = executionMode;
+    if (mode === "foreground") {
+      setAgentRunning(true);
+      setAgentStatus({
+        status: "starting",
+        executionMode: "foreground",
+        goal: trimmedGoal,
+        message: "Starting Skydive agent...",
+      });
+    } else {
+      setAgentGoal("");
+    }
+
     try {
-      const res = await window.electronAPI?.agentRun?.(agentGoal.trim());
+      const res = await window.electronAPI?.agentRun?.({
+        goal: trimmedGoal,
+        executionMode: mode,
+      });
       if (res) {
-        setAgentStatus({
-          runId: res.runId,
-          status: res.status,
-          summary: res.summary,
-          error: res.error || res.reason,
-          step: res.steps,
-          plan: res.plan,
-        });
+        if (res.runId && TERMINAL_AGENT_STATUSES.has(res.status)) {
+          setActiveTasks((prev) => {
+            const next = { ...prev };
+            delete next[res.runId!];
+            return next;
+          });
+        }
+        if (mode === "foreground") {
+          setAgentStatus({
+            runId: res.runId,
+            executionMode: res.executionMode || "foreground",
+            status: res.status,
+            summary: res.summary,
+            error: res.error || res.reason,
+            step: res.steps,
+            plan: res.plan,
+          });
+        } else if (res.status === "failed" || res.status === "blocked") {
+          toast({
+            title: "Background task failed",
+            description: res.error || res.reason || "Task failed",
+            variant: "destructive",
+          });
+        }
       }
     } catch (err: any) {
-      setAgentStatus({ status: "failed", error: err?.message || "Agent failed" });
+      if (mode === "foreground") {
+        setAgentStatus({ status: "failed", error: err?.message || "Agent failed" });
+      } else {
+        toast({
+          title: "Background task failed",
+          description: err?.message || "Agent failed",
+          variant: "destructive",
+        });
+      }
     } finally {
-      setAgentRunning(false);
+      if (mode === "foreground") {
+        setAgentRunning(false);
+      }
     }
   };
 
@@ -229,6 +334,36 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                   />
                   <div
                     role="group"
+                    aria-label="Execution mode"
+                    className="flex items-center rounded-lg border border-border/60 bg-background/60 p-0.5 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setExecutionMode("foreground")}
+                      title="Run in foreground (controls mouse/keyboard)"
+                      className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                        executionMode === "foreground"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Foreground
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExecutionMode("background")}
+                      title="Run in background (isolated window, no mouse/keyboard lock)"
+                      className={`rounded-md px-2 py-1 font-medium transition-colors ${
+                        executionMode === "background"
+                          ? "bg-primary text-primary-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Background
+                    </button>
+                  </div>
+                  <div
+                    role="group"
                     aria-label="Voice destination"
                     className="flex items-center rounded-lg border border-border/60 bg-background/60 p-0.5 text-[11px]"
                   >
@@ -257,7 +392,11 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                   </div>
                   <button
                     type="button"
-                    disabled={isMicProcessing || isMicPreparing || (voiceMode === "agent" && agentRunning)}
+                    disabled={
+                      isMicProcessing ||
+                      isMicPreparing ||
+                      (voiceMode === "agent" && executionMode === "foreground" && agentRunning)
+                    }
                     onClick={() => void toggleListening(voiceMode)}
                     className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
                       isMicRecording
@@ -281,7 +420,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                       </>
                     )}
                   </button>
-                  {agentRunning ? (
+                  {executionMode === "foreground" && agentRunning ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -299,7 +438,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                       disabled={!agentGoal.trim()}
                       className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
                     >
-                      Run
+                      {executionMode === "background" ? "Run Bg" : "Run"}
                     </button>
                   )}
                 </form>
@@ -491,6 +630,110 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                         })}
                       </ul>
                     )}
+                  </div>
+                )}
+                {Object.keys(activeTasks).length > 0 && (
+                  <div className="mt-2 rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-[11px]">
+                    <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      <span>Active Tasks ({Object.keys(activeTasks).length})</span>
+                    </div>
+                    <ul className="space-y-1.5">
+                      {Object.values(activeTasks).map((task) => {
+                        const isBg = task.executionMode === "background";
+                        return (
+                          <li
+                            key={task.runId}
+                            className="flex items-center justify-between gap-2 rounded-md border border-border/40 bg-background/50 px-2.5 py-1.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    isBg
+                                      ? "bg-blue-500/15 text-blue-500"
+                                      : "bg-primary/15 text-primary"
+                                  }`}
+                                >
+                                  {isBg ? "Background" : "Foreground"}
+                                </span>
+                                <span className="font-mono text-[10px] text-muted-foreground">
+                                  [{task.status}]
+                                  {typeof task.step === "number" ? ` step ${task.step}` : ""}
+                                </span>
+                                <span className="truncate text-foreground">
+                                  {task.goal || task.message || task.runId}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {isBg && task.status === "confirm_required" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void window.electronAPI?.agentConfirmStep?.(true, {
+                                        runId: task.runId,
+                                        step: task.step,
+                                      })
+                                    }
+                                    className="rounded bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void window.electronAPI?.agentConfirmStep?.(false, {
+                                        runId: task.runId,
+                                        step: task.step,
+                                      })
+                                    }
+                                    className="rounded bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground"
+                                  >
+                                    Decline
+                                  </button>
+                                </>
+                              )}
+                              {isBg && task.status === "cloud_consent_required" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void window.electronAPI?.agentConfirmCloudConsent?.(true, {
+                                        runId: task.runId,
+                                      })
+                                    }
+                                    className="rounded bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void window.electronAPI?.agentConfirmCloudConsent?.(false, {
+                                        runId: task.runId,
+                                      })
+                                    }
+                                    className="rounded bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground"
+                                  >
+                                    Decline
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void window.electronAPI?.agentCancel?.({ runId: task.runId })
+                                }
+                                className="rounded bg-destructive/15 px-2 py-0.5 text-[10px] font-medium text-destructive hover:bg-destructive/25"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   </div>
                 )}
               </div>

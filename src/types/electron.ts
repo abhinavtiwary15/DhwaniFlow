@@ -414,9 +414,12 @@ declare global {
         ollama: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
         lmstudio: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
       }>;
-      agentRun?: (goal: string) => Promise<{
+      agentRun?: (
+        goal: string | { goal: string; executionMode?: "foreground" | "background" }
+      ) => Promise<{
         status: string;
         runId?: string;
+        executionMode?: "foreground" | "background";
         summary?: string;
         reason?: string;
         error?: string;
@@ -442,6 +445,7 @@ declare global {
       ) => Promise<{ ok: boolean }>;
       agentGetStatus?: () => Promise<{
         running: boolean;
+        activeCount?: number;
         agentMode: "tutor" | "active";
         vlmProvider: string;
         vlmModel: string;
@@ -462,6 +466,16 @@ declare global {
           }>;
           startedAt?: number;
           updatedAt?: number;
+        }>
+      >;
+      agentListActiveTasks?: () => Promise<
+        Array<{
+          runId: string;
+          goal: string;
+          executionMode: "foreground" | "background";
+          status: string;
+          step: number;
+          startedAt: number;
         }>
       >;
       onAgentStepUpdate?: (callback: (payload: any) => void) => () => void;

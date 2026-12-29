@@ -239,6 +239,8 @@ class SkydiveAgentLoop {
 
   async run({
     goal,
+    runId: providedRunId,
+    executionMode = "foreground",
     maxSteps = 15,
     agentMode = "tutor",
     vlmEndpoint = "http://127.0.0.1:11434",
@@ -256,16 +258,27 @@ class SkydiveAgentLoop {
     onUpdate,
     observe = observeScreen,
     plan = planNextAction,
-    execute = (act, signal) => executeAgentAction(act, this.deps, signal),
+    execute,
   }) {
     if (this.activeRun) {
       return { status: "busy", error: "An agent run is already in progress." };
     }
 
-    const runId = crypto.randomUUID();
+    const mode = executionMode === "background" ? "background" : "foreground";
+    const runExecute =
+      typeof execute === "function"
+        ? execute
+        : mode === "background"
+          ? (act, sig, obs) => {
+              const { executeBackgroundAction } = require("./background-executor");
+              return executeBackgroundAction(act, obs, this.deps, sig);
+            }
+          : (act, sig) => executeAgentAction(act, this.deps, sig);
+
+    const runId = providedRunId || crypto.randomUUID();
     const controller = new AbortController();
     const startedAt = Date.now();
-    this.activeRun = { runId, goal, controller, startedAt };
+    this.activeRun = { runId, goal, executionMode: mode, controller, startedAt };
     const history = [];
     let taskPlan = decomposeGoal(goal);
     const initialStart = startNextStep(taskPlan);
@@ -276,7 +289,7 @@ class SkydiveAgentLoop {
     let consecutiveNoEffect = 0;
 
     const emit = (payload) => {
-      onUpdate?.({ runId, goal, step: history.length, plan: taskPlan, ...payload });
+      onUpdate?.({ runId, goal, executionMode: mode, step: history.length, plan: taskPlan, ...payload });
     };
 
     const persistSession = async (status, extra = {}) => {
@@ -285,6 +298,7 @@ class SkydiveAgentLoop {
           runId,
           goal,
           agentMode,
+          executionMode: mode,
           status,
           plan: taskPlan,
           planSummary: summarizePlan(taskPlan),
@@ -349,6 +363,7 @@ class SkydiveAgentLoop {
           return {
             status: "done",
             runId,
+            executionMode: mode,
             fastPath: true,
             summary: fastMatch.commandId,
             steps: 1,
@@ -359,7 +374,7 @@ class SkydiveAgentLoop {
 
       let taskCloudConsent = Boolean(cloudConsentGranted);
       let isLocalAvailable = localAvailable !== false;
-      let lastCursor = safeCursorPoint();
+      let lastCursor = mode === "background" ? null : safeCursorPoint();
 
       for (let step = 1; step <= maxSteps; step++) {
         if (controller.signal.aborted) {
@@ -368,21 +383,30 @@ class SkydiveAgentLoop {
           }
           await persistSession("cancelled");
           emit({ status: "cancelled", message: "Stopped by user" });
-          return { status: "cancelled", runId, steps: history.length, plan: taskPlan };
+          return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
         }
 
-        // Physical mouse-movement kill switch check
-        const currentCursor = safeCursorPoint();
-        if (lastCursor && currentCursor) {
-          const dx = Math.abs(currentCursor.x - lastCursor.x);
-          const dy = Math.abs(currentCursor.y - lastCursor.y);
-          if (dx > 120 || dy > 120) {
-            if (currentStep) {
-              taskPlan = failStep(taskPlan, currentStep.id, "mouse_override");
+        // Physical mouse-movement kill switch check (foreground only)
+        if (mode !== "background") {
+          const currentCursor = safeCursorPoint();
+          if (lastCursor && currentCursor) {
+            const dx = Math.abs(currentCursor.x - lastCursor.x);
+            const dy = Math.abs(currentCursor.y - lastCursor.y);
+            if (dx > 120 || dy > 120) {
+              if (currentStep) {
+                taskPlan = failStep(taskPlan, currentStep.id, "mouse_override");
+              }
+              await persistSession("cancelled", { reason: "mouse_override" });
+              emit({ status: "cancelled", message: "Paused: physical mouse movement detected" });
+              return {
+                status: "cancelled",
+                runId,
+                executionMode: mode,
+                reason: "mouse_override",
+                steps: history.length,
+                plan: taskPlan,
+              };
             }
-            await persistSession("cancelled", { reason: "mouse_override" });
-            emit({ status: "cancelled", message: "Paused: physical mouse movement detected" });
-            return { status: "cancelled", runId, reason: "mouse_override", steps: history.length, plan: taskPlan };
           }
         }
 
@@ -399,7 +423,14 @@ class SkydiveAgentLoop {
         if (observation?.screenshotSent || Boolean(observation?.screenshotBase64)) {
           screenshotBudgetUsed += 1;
         }
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted) {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, "Cancelled by user");
+          }
+          await persistSession("cancelled");
+          emit({ status: "cancelled", message: "Stopped by user" });
+          return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
+        }
 
         let target = resolveInferenceTarget({
           vlmEndpoint,
@@ -452,7 +483,7 @@ class SkydiveAgentLoop {
             taskPlan = failStep(taskPlan, currentStep.id, "cloud_consent_declined");
           }
           await persistSession("cancelled", { reason: "cloud_consent_declined" });
-          return { status: "cancelled", runId, reason: "cloud_consent_declined", steps: history.length, plan: taskPlan };
+          return { status: "cancelled", runId, executionMode: mode, reason: "cloud_consent_declined", steps: history.length, plan: taskPlan };
         }
 
         if (target.target === "unavailable") {
@@ -461,7 +492,7 @@ class SkydiveAgentLoop {
           }
           await persistSession("failed", { error: target.reason });
           emit({ status: "failed", step, error: target.reason });
-          return { status: "failed", runId, reason: target.reason, steps: history.length, plan: taskPlan };
+          return { status: "failed", runId, executionMode: mode, reason: target.reason, steps: history.length, plan: taskPlan };
         }
 
         emit({
@@ -503,7 +534,7 @@ class SkydiveAgentLoop {
                 taskPlan = failStep(taskPlan, currentStep.id, "cloud_consent_declined");
               }
               await persistSession("cancelled", { reason: "cloud_consent_declined" });
-              return { status: "cancelled", runId, reason: "cloud_consent_declined", steps: history.length, plan: taskPlan };
+              return { status: "cancelled", runId, executionMode: mode, reason: "cloud_consent_declined", steps: history.length, plan: taskPlan };
             }
             if (target.target === "cloud_vlm") {
               emit({
@@ -540,6 +571,7 @@ class SkydiveAgentLoop {
           return {
             status: "done",
             runId,
+            executionMode: mode,
             summary: action.summary,
             steps: history.length,
             plan: taskPlan,
@@ -552,7 +584,7 @@ class SkydiveAgentLoop {
           }
           await persistSession("failed", { error: action.reason });
           emit({ status: "failed", step, error: action.reason });
-          return { status: "failed", runId, reason: action.reason, steps: history.length, plan: taskPlan };
+          return { status: "failed", runId, executionMode: mode, reason: action.reason, steps: history.length, plan: taskPlan };
         }
 
         const safety = evaluateActionSafety(action, observation, { agentMode });
@@ -562,7 +594,7 @@ class SkydiveAgentLoop {
           }
           await persistSession("blocked", { error: safety.reason });
           emit({ status: "blocked", step, message: safety.reason });
-          return { status: "blocked", runId, reason: safety.reason, steps: history.length, plan: taskPlan };
+          return { status: "blocked", runId, executionMode: mode, reason: safety.reason, steps: history.length, plan: taskPlan };
         }
 
         if (safety.decision === "tutor_highlight") {
@@ -589,6 +621,7 @@ class SkydiveAgentLoop {
           return {
             status: "tutor_suggestion",
             runId,
+            executionMode: mode,
             action,
             annotation,
             steps: history.length + 1,
@@ -611,13 +644,15 @@ class SkydiveAgentLoop {
             }
             await persistSession("cancelled");
             emit({ status: "cancelled", step, message: "Action declined or cancelled" });
-            return { status: "cancelled", runId, steps: history.length, plan: taskPlan };
+            return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
           }
         }
 
         emit({ status: "executing", step, action, message: `Step ${step}: ${action.action}` });
-        const execResult = await execute(action, controller.signal);
-        lastCursor = safeCursorPoint();
+        const execResult = await runExecute(action, controller.signal, observation);
+        if (mode !== "background") {
+          lastCursor = safeCursorPoint();
+        }
 
         await new Promise((r) => setTimeout(r, 250));
 
@@ -689,6 +724,7 @@ class SkydiveAgentLoop {
             return {
               status: "failed",
               runId,
+              executionMode: mode,
               reason: "recovery_limit_reached",
               steps: history.length,
               plan: taskPlan,
@@ -733,7 +769,7 @@ class SkydiveAgentLoop {
       }
       await persistSession("failed", { error: "max_steps_reached" });
       emit({ status: "failed", error: `Reached max steps (${maxSteps})` });
-      return { status: "failed", runId, reason: "max_steps_reached", steps: history.length, plan: taskPlan };
+      return { status: "failed", runId, executionMode: mode, reason: "max_steps_reached", steps: history.length, plan: taskPlan };
     } catch (err) {
       if (controller.signal.aborted) {
         if (currentStep) {
@@ -741,14 +777,14 @@ class SkydiveAgentLoop {
         }
         await persistSession("cancelled");
         emit({ status: "cancelled", message: "Stopped by user" });
-        return { status: "cancelled", runId, steps: history.length, plan: taskPlan };
+        return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
       }
       if (currentStep) {
         taskPlan = failStep(taskPlan, currentStep.id, err.message);
       }
       await persistSession("failed", { error: err.message });
       emit({ status: "failed", error: err.message });
-      return { status: "failed", runId, reason: err.message, steps: history.length, plan: taskPlan };
+      return { status: "failed", runId, executionMode: mode, reason: err.message, steps: history.length, plan: taskPlan };
     } finally {
       this.activeRun = null;
       this.pendingConfirmation = null;

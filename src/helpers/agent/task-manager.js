@@ -1,0 +1,172 @@
+const crypto = require("node:crypto");
+const { SkydiveAgentLoop } = require("./agent-loop");
+
+class AgentTaskManager {
+  /**
+   * Manages concurrent foreground (max 1) and background (max `maxConcurrentBackground`) agent runs.
+   *
+   * @param {object} [deps]
+   */
+  constructor(deps = {}) {
+    const { maxConcurrentBackground = 3, LoopClass = SkydiveAgentLoop, ...loopDeps } = deps;
+    this.deps = loopDeps;
+    this.LoopClass = LoopClass;
+    this.maxConcurrentBackground =
+      Number.isFinite(maxConcurrentBackground) && maxConcurrentBackground >= 1
+        ? Math.floor(maxConcurrentBackground)
+        : 3;
+    this.tasks = new Map();
+  }
+
+  _countByMode(mode) {
+    let count = 0;
+    for (const entry of this.tasks.values()) {
+      if (entry.executionMode === mode) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  isAnyRunning() {
+    return this.tasks.size > 0;
+  }
+
+  listActiveTasks() {
+    return Array.from(this.tasks.values()).map((entry) => ({
+      runId: entry.runId,
+      goal: entry.goal,
+      executionMode: entry.executionMode,
+      status: entry.status,
+      step: entry.step,
+      startedAt: entry.startedAt,
+    }));
+  }
+
+  async startTask(options = {}) {
+    const executionMode = options.executionMode ?? "foreground";
+    if (executionMode !== "foreground" && executionMode !== "background") {
+      throw new Error(`Invalid executionMode: ${executionMode}`);
+    }
+
+    if (executionMode === "foreground" && this._countByMode("foreground") >= 1) {
+      return { status: "busy", error: "A foreground agent run is already in progress." };
+    }
+
+    if (
+      executionMode === "background" &&
+      this._countByMode("background") >= this.maxConcurrentBackground
+    ) {
+      return {
+        status: "busy",
+        error: `Maximum concurrent background tasks (${this.maxConcurrentBackground}) reached.`,
+      };
+    }
+
+    const runId = options.runId || crypto.randomUUID();
+    const loop = new this.LoopClass(this.deps);
+    const startedAt = Date.now();
+    const taskEntry = {
+      runId,
+      goal: options.goal || "",
+      executionMode,
+      status: "starting",
+      step: 0,
+      startedAt,
+      loop,
+    };
+    this.tasks.set(runId, taskEntry);
+
+    const userOnUpdate = options.onUpdate;
+    const wrappedOnUpdate = (payload) => {
+      if (payload && typeof payload === "object") {
+        if (typeof payload.status === "string") {
+          taskEntry.status = payload.status;
+        }
+        if (typeof payload.step === "number") {
+          taskEntry.step = payload.step;
+        }
+      }
+      userOnUpdate?.(payload);
+    };
+
+    try {
+      return await loop.run({
+        ...options,
+        runId,
+        executionMode,
+        onUpdate: wrappedOnUpdate,
+      });
+    } finally {
+      this.tasks.delete(runId);
+    }
+  }
+
+  cancelTask(runId) {
+    const resolvedRunId =
+      typeof runId === "string"
+        ? runId
+        : runId && typeof runId === "object" && typeof runId.runId === "string"
+          ? runId.runId
+          : undefined;
+
+    if (resolvedRunId) {
+      const entry = this.tasks.get(resolvedRunId);
+      if (!entry) return false;
+      return entry.loop.cancel("Cancelled by user", { runId: resolvedRunId });
+    }
+
+    let anyCancelled = false;
+    for (const entry of this.tasks.values()) {
+      if (entry.loop.cancel("Cancelled by user", { runId: entry.runId })) {
+        anyCancelled = true;
+      }
+    }
+    return anyCancelled;
+  }
+
+  confirmStep(approved, token = {}) {
+    const { runId, step } = token && typeof token === "object" ? token : {};
+    if (runId) {
+      const entry = this.tasks.get(runId);
+      if (!entry) return false;
+      return entry.loop.confirmStep(Boolean(approved), { runId, step });
+    }
+
+    const pending = [];
+    for (const entry of this.tasks.values()) {
+      if (entry.loop.pendingConfirmation) {
+        pending.push(entry);
+      }
+    }
+    if (pending.length !== 1) return false;
+    return pending[0].loop.confirmStep(Boolean(approved), {
+      runId: pending[0].runId,
+      step,
+    });
+  }
+
+  confirmCloudConsent(approved, token = {}) {
+    const { runId } = token && typeof token === "object" ? token : {};
+    if (runId) {
+      const entry = this.tasks.get(runId);
+      if (!entry) return false;
+      return entry.loop.confirmCloudConsent(Boolean(approved), { runId });
+    }
+
+    const pending = [];
+    for (const entry of this.tasks.values()) {
+      if (entry.loop.pendingCloudConsent) {
+        pending.push(entry);
+      }
+    }
+    if (pending.length !== 1) return false;
+    return pending[0].loop.confirmCloudConsent(Boolean(approved), {
+      runId: pending[0].runId,
+    });
+  }
+}
+
+module.exports = {
+  AgentTaskManager,
+};
