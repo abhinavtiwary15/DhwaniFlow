@@ -62,6 +62,11 @@ async function planNextAction({
     );
   }
 
+  const ocrText =
+    typeof observation.ocrText === "string" && observation.ocrText.trim()
+      ? observation.ocrText.trim().slice(0, 1500)
+      : "";
+
   const userParts = [
     {
       type: "text",
@@ -73,6 +78,7 @@ async function planNextAction({
           ? `Previous Steps:\n${history.map((h, i) => `${i + 1}. ${h.summary}`).join("\n")}`
           : "Previous Steps: none",
         `Interactive UIA Elements:\n${formatElementsSummary(observation.elements)}`,
+        ocrText ? `Visible OCR Text:\n${ocrText}` : "Visible OCR Text: (none)",
       ].join("\n\n"),
     },
   ];

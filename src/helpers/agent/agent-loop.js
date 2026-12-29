@@ -6,8 +6,32 @@ const { observeScreen } = require("./screen-observer");
 const { planNextAction } = require("./vlm-client");
 const { evaluateActionSafety } = require("./safety-policy");
 const { routeDecision, resolveInferenceTarget } = require("./smart-router");
+const {
+  decomposeGoal,
+  startNextStep,
+  completeStep,
+  failStep,
+  summarizePlan,
+} = require("./task-planner");
+const { saveTaskSession } = require("./task-store");
 const { executeAction } = require("../commands/executor");
 const { commandHandler } = require("../commands/handler");
+
+const MUTATING_ACTIONS = new Set(["click", "type", "launch_app", "hotkey"]);
+
+function hasObservationChanged(beforeObs, afterObs) {
+  if (!beforeObs || !afterObs) return true;
+  if ((beforeObs.windowTitle || "") !== (afterObs.windowTitle || "")) return true;
+  if ((beforeObs.processName || "") !== (afterObs.processName || "")) return true;
+  if ((beforeObs.ocrText || "") !== (afterObs.ocrText || "")) return true;
+  const beforeEls = Array.isArray(beforeObs.elements) ? beforeObs.elements : [];
+  const afterEls = Array.isArray(afterObs.elements) ? afterObs.elements : [];
+  if (beforeEls.length !== afterEls.length) return true;
+  for (let i = 0; i < beforeEls.length; i++) {
+    if ((beforeEls[i]?.name || "") !== (afterEls[i]?.name || "")) return true;
+  }
+  return false;
+}
 
 function runHelperAction(action, param1 = "", param2 = "", signal) {
   if (process.platform !== "win32") {
@@ -225,6 +249,10 @@ class SkydiveAgentLoop {
     useCloudFallback = false,
     localAvailable = true,
     cloudConsentGranted = false,
+    screenshotBudget = 8,
+    selectiveVision = false,
+    verifyAfterAction = true,
+    maxRecoveryAttempts = 2,
     onUpdate,
     observe = observeScreen,
     plan = planNextAction,
@@ -236,11 +264,45 @@ class SkydiveAgentLoop {
 
     const runId = crypto.randomUUID();
     const controller = new AbortController();
-    this.activeRun = { runId, goal, controller, startedAt: Date.now() };
+    const startedAt = Date.now();
+    this.activeRun = { runId, goal, controller, startedAt };
     const history = [];
+    let taskPlan = decomposeGoal(goal);
+    const initialStart = startNextStep(taskPlan);
+    taskPlan = initialStart.plan;
+    let currentStep = initialStart.currentStep;
+    let screenshotBudgetUsed = 0;
+    let forceVision = false;
+    let consecutiveNoEffect = 0;
 
     const emit = (payload) => {
-      onUpdate?.({ runId, goal, step: history.length, ...payload });
+      onUpdate?.({ runId, goal, step: history.length, plan: taskPlan, ...payload });
+    };
+
+    const persistSession = async (status, extra = {}) => {
+      try {
+        await saveTaskSession({
+          runId,
+          goal,
+          agentMode,
+          status,
+          plan: taskPlan,
+          planSummary: summarizePlan(taskPlan),
+          steps: history.length,
+          screenshotBudget,
+          screenshotBudgetUsed,
+          startedAt,
+          updatedAt: Date.now(),
+          ...extra,
+        });
+      } catch {}
+    };
+
+    const callObserve = async (opts) => {
+      if (observe === observeScreen || observe.length > 0) {
+        return observe(opts);
+      }
+      return observe();
     };
 
     try {
@@ -279,6 +341,10 @@ class SkydiveAgentLoop {
           });
         }
         if (fastRes?.success) {
+          if (currentStep) {
+            taskPlan = completeStep(taskPlan, currentStep.id, fastMatch.commandId);
+          }
+          await persistSession("done", { summary: fastMatch.commandId, fastPath: true });
           emit({ status: "done", summary: `Executed local command: ${fastMatch.commandId}` });
           return {
             status: "done",
@@ -286,6 +352,7 @@ class SkydiveAgentLoop {
             fastPath: true,
             summary: fastMatch.commandId,
             steps: 1,
+            plan: taskPlan,
           };
         }
       }
@@ -296,8 +363,12 @@ class SkydiveAgentLoop {
 
       for (let step = 1; step <= maxSteps; step++) {
         if (controller.signal.aborted) {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, "Cancelled by user");
+          }
+          await persistSession("cancelled");
           emit({ status: "cancelled", message: "Stopped by user" });
-          return { status: "cancelled", steps: history.length };
+          return { status: "cancelled", runId, steps: history.length, plan: taskPlan };
         }
 
         // Physical mouse-movement kill switch check
@@ -306,13 +377,28 @@ class SkydiveAgentLoop {
           const dx = Math.abs(currentCursor.x - lastCursor.x);
           const dy = Math.abs(currentCursor.y - lastCursor.y);
           if (dx > 120 || dy > 120) {
+            if (currentStep) {
+              taskPlan = failStep(taskPlan, currentStep.id, "mouse_override");
+            }
+            await persistSession("cancelled", { reason: "mouse_override" });
             emit({ status: "cancelled", message: "Paused: physical mouse movement detected" });
-            return { status: "cancelled", reason: "mouse_override", steps: history.length };
+            return { status: "cancelled", runId, reason: "mouse_override", steps: history.length, plan: taskPlan };
           }
         }
 
         emit({ status: "observing", step, message: `Step ${step}: Observing screen...` });
-        const observation = await observe();
+        const usedForceVision = forceVision;
+        const observation = await callObserve({
+          selectiveVision,
+          forceVision,
+          screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
+        });
+        if (usedForceVision) {
+          forceVision = false;
+        }
+        if (observation?.screenshotSent || Boolean(observation?.screenshotBase64)) {
+          screenshotBudgetUsed += 1;
+        }
         if (controller.signal.aborted) break;
 
         let target = resolveInferenceTarget({
@@ -362,12 +448,20 @@ class SkydiveAgentLoop {
         };
 
         if (!(await obtainCloudConsentIfNeeded())) {
-          return { status: "cancelled", runId, reason: "cloud_consent_declined", steps: history.length };
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, "cloud_consent_declined");
+          }
+          await persistSession("cancelled", { reason: "cloud_consent_declined" });
+          return { status: "cancelled", runId, reason: "cloud_consent_declined", steps: history.length, plan: taskPlan };
         }
 
         if (target.target === "unavailable") {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, target.reason);
+          }
+          await persistSession("failed", { error: target.reason });
           emit({ status: "failed", step, error: target.reason });
-          return { status: "failed", reason: target.reason, steps: history.length };
+          return { status: "failed", runId, reason: target.reason, steps: history.length, plan: taskPlan };
         }
 
         emit({
@@ -405,7 +499,11 @@ class SkydiveAgentLoop {
               runId,
             });
             if (!(await obtainCloudConsentIfNeeded())) {
-              return { status: "cancelled", runId, reason: "cloud_consent_declined", steps: history.length };
+              if (currentStep) {
+                taskPlan = failStep(taskPlan, currentStep.id, "cloud_consent_declined");
+              }
+              await persistSession("cancelled", { reason: "cloud_consent_declined" });
+              return { status: "cancelled", runId, reason: "cloud_consent_declined", steps: history.length, plan: taskPlan };
             }
             if (target.target === "cloud_vlm") {
               emit({
@@ -434,18 +532,37 @@ class SkydiveAgentLoop {
         }
 
         if (action.action === "done") {
+          if (currentStep) {
+            taskPlan = completeStep(taskPlan, currentStep.id, action.summary);
+          }
+          await persistSession("done", { summary: action.summary });
           emit({ status: "done", step, summary: action.summary });
-          return { status: "done", summary: action.summary, steps: history.length };
+          return {
+            status: "done",
+            runId,
+            summary: action.summary,
+            steps: history.length,
+            plan: taskPlan,
+            screenshotBudgetUsed,
+          };
         }
         if (action.action === "fail") {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, action.reason);
+          }
+          await persistSession("failed", { error: action.reason });
           emit({ status: "failed", step, error: action.reason });
-          return { status: "failed", reason: action.reason, steps: history.length };
+          return { status: "failed", runId, reason: action.reason, steps: history.length, plan: taskPlan };
         }
 
         const safety = evaluateActionSafety(action, observation, { agentMode });
         if (safety.decision === "block") {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, safety.reason);
+          }
+          await persistSession("blocked", { error: safety.reason });
           emit({ status: "blocked", step, message: safety.reason });
-          return { status: "blocked", reason: safety.reason, steps: history.length };
+          return { status: "blocked", runId, reason: safety.reason, steps: history.length, plan: taskPlan };
         }
 
         if (safety.decision === "tutor_highlight") {
@@ -461,6 +578,7 @@ class SkydiveAgentLoop {
             displayBounds: observation.displayBounds || null,
             windowTitle: observation.windowTitle || "",
           };
+          await persistSession("tutor_suggestion");
           emit({
             status: "tutor_suggestion",
             step,
@@ -470,9 +588,11 @@ class SkydiveAgentLoop {
           });
           return {
             status: "tutor_suggestion",
+            runId,
             action,
             annotation,
             steps: history.length + 1,
+            plan: taskPlan,
           };
         }
 
@@ -486,8 +606,12 @@ class SkydiveAgentLoop {
           });
           const approved = await confirmationPromise;
           if (!approved || controller.signal.aborted) {
+            if (currentStep) {
+              taskPlan = failStep(taskPlan, currentStep.id, "Action declined or cancelled");
+            }
+            await persistSession("cancelled");
             emit({ status: "cancelled", step, message: "Action declined or cancelled" });
-            return { status: "cancelled", runId, steps: history.length };
+            return { status: "cancelled", runId, steps: history.length, plan: taskPlan };
           }
         }
 
@@ -497,37 +621,134 @@ class SkydiveAgentLoop {
 
         await new Promise((r) => setTimeout(r, 250));
 
+        const isMutating = MUTATING_ACTIONS.has(action.action);
         let postObs = null;
-        if (execResult?.success && !controller.signal.aborted && typeof observe === "function") {
+        if (
+          !controller.signal.aborted &&
+          typeof observe === "function" &&
+          (isMutating ? verifyAfterAction !== false : execResult?.success)
+        ) {
           try {
-            postObs = await observe();
+            postObs = await callObserve({
+              includeScreenshot: false,
+              selectiveVision: true,
+              forceVision: false,
+              screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
+            });
           } catch {
             postObs = null;
           }
         }
 
+        let verificationStatus = "verified";
+        let recoveryReason = "";
+        if (isMutating) {
+          if (!execResult?.success) {
+            verificationStatus = "no_effect";
+            recoveryReason = execResult?.error || "Action execution failed";
+          } else if (
+            action.expectedProcessName &&
+            postObs?.processName &&
+            postObs.processName.toLowerCase() !== String(action.expectedProcessName).toLowerCase()
+          ) {
+            verificationStatus = "wrong_window";
+            recoveryReason = `Expected process "${action.expectedProcessName}", observed "${postObs.processName}"`;
+          } else if (
+            verifyAfterAction !== false &&
+            postObs &&
+            !hasObservationChanged(observation, postObs)
+          ) {
+            verificationStatus = "no_effect";
+            recoveryReason = "Screen state did not change after action";
+          }
+        } else if (!execResult?.success) {
+          verificationStatus = "no_effect";
+          recoveryReason = execResult?.error || "Action execution failed";
+        }
+
         const execSuccess = Boolean(execResult?.success);
-        history.push({
-          step,
-          action: action.action,
-          execSuccess,
-          verifiedWindowTitle: postObs?.windowTitle ?? "",
-          verifiedProcessName: postObs?.processName ?? "",
-          summary: `${action.action}${action.targetName ? ` "${action.targetName}"` : ""} -> ${
-            execSuccess ? "ok" : execResult?.error || "failed"
-          }`,
-        });
+        if (verificationStatus !== "verified") {
+          consecutiveNoEffect += 1;
+          forceVision = true;
+          history.push({
+            step,
+            action: action.action,
+            execSuccess,
+            verificationStatus,
+            recoveryHint: `Previous ${action.action} had ${verificationStatus} (${recoveryReason}). Re-inspect the screen and try an alternative approach.`,
+            verifiedWindowTitle: postObs?.windowTitle ?? "",
+            verifiedProcessName: postObs?.processName ?? "",
+            summary: `${action.action}${action.targetName ? ` "${action.targetName}"` : ""} -> ${verificationStatus}: ${recoveryReason}`,
+          });
+          if (consecutiveNoEffect > maxRecoveryAttempts) {
+            if (currentStep) {
+              taskPlan = failStep(taskPlan, currentStep.id, "recovery_limit_reached");
+            }
+            await persistSession("failed", { error: "recovery_limit_reached" });
+            emit({ status: "failed", step, error: "recovery_limit_reached" });
+            return {
+              status: "failed",
+              runId,
+              reason: "recovery_limit_reached",
+              steps: history.length,
+              plan: taskPlan,
+            };
+          }
+          emit({
+            status: "recovering",
+            step,
+            recoveryReason,
+            recoveryAttempt: consecutiveNoEffect,
+            message: `Step ${step}: Recovering (${verificationStatus}, attempt ${consecutiveNoEffect}/${maxRecoveryAttempts})...`,
+          });
+          await persistSession("recovering", {
+            recoveryReason,
+            recoveryAttempt: consecutiveNoEffect,
+          });
+        } else {
+          consecutiveNoEffect = 0;
+          if (currentStep) {
+            taskPlan = completeStep(taskPlan, currentStep.id, action.thought || action.action);
+            const next = startNextStep(taskPlan);
+            taskPlan = next.plan;
+            currentStep = next.currentStep;
+          }
+          await persistSession("running");
+          history.push({
+            step,
+            action: action.action,
+            execSuccess,
+            verificationStatus: "verified",
+            verifiedWindowTitle: postObs?.windowTitle ?? "",
+            verifiedProcessName: postObs?.processName ?? "",
+            summary: `${action.action}${action.targetName ? ` "${action.targetName}"` : ""} -> ${
+              execSuccess ? "ok" : execResult?.error || "failed"
+            }`,
+          });
+        }
       }
 
+      if (currentStep) {
+        taskPlan = failStep(taskPlan, currentStep.id, "max_steps_reached");
+      }
+      await persistSession("failed", { error: "max_steps_reached" });
       emit({ status: "failed", error: `Reached max steps (${maxSteps})` });
-      return { status: "failed", reason: "max_steps_reached", steps: history.length };
+      return { status: "failed", runId, reason: "max_steps_reached", steps: history.length, plan: taskPlan };
     } catch (err) {
       if (controller.signal.aborted) {
+        if (currentStep) {
+          taskPlan = failStep(taskPlan, currentStep.id, "Cancelled by user");
+        }
+        await persistSession("cancelled");
         emit({ status: "cancelled", message: "Stopped by user" });
-        return { status: "cancelled", steps: history.length };
+        return { status: "cancelled", runId, steps: history.length, plan: taskPlan };
       }
+      if (currentStep) {
+        taskPlan = failStep(taskPlan, currentStep.id, err.message);
+      }
+      await persistSession("failed", { error: err.message });
       emit({ status: "failed", error: err.message });
-      return { status: "failed", reason: err.message, steps: history.length };
+      return { status: "failed", runId, reason: err.message, steps: history.length, plan: taskPlan };
     } finally {
       this.activeRun = null;
       this.pendingConfirmation = null;

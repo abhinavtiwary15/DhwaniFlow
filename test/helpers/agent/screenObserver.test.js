@@ -28,7 +28,9 @@ ipcFixture.electron.desktopCapturer = {
 const {
   observeScreen,
   queryWindowsUiaTree,
+  queryWindowsOcr,
   capturePrimaryScreen,
+  resolveOcrHelperScript,
 } = require("../../../src/helpers/agent/screen-observer");
 
 function makeMockChild() {
@@ -51,6 +53,11 @@ describe("screen-observer hybrid perception", () => {
         uiaUnavailable: false,
         elements: [{ id: 1, type: "Button", name: "File", isPassword: false, cx: 20, cy: 40 }],
       }),
+      queryOcr: async () => ({
+        ocrAvailable: true,
+        text: "File Edit Format",
+        lines: ["File Edit Format"],
+      }),
       captureScreen: async () => ({
         screenshotBase64: "ZmFrZS1qcGVn",
         screenWidth: 1920,
@@ -64,11 +71,16 @@ describe("screen-observer hybrid perception", () => {
     assert.equal(obs.sensitiveContext, false);
     assert.equal(obs.uiaUnavailable, false);
     assert.equal(obs.elements.length, 1);
+    assert.equal(obs.ocrText, "File Edit Format");
+    assert.deepEqual(obs.ocrLines, ["File Edit Format"]);
     assert.equal(obs.screenshotBase64, "ZmFrZS1qcGVn");
+    assert.equal(obs.screenshotSent, true);
+    assert.equal(obs.screenshotSkippedReason, "");
     assert.deepEqual(obs.displayBounds, { x: -1920, y: 0, width: 1920, height: 1080 });
   });
 
-  test("redacts screenshot when sensitiveContext is true", async () => {
+  test("redacts screenshot and OCR when sensitiveContext is true", async () => {
+    let captureCalled = false;
     const obs = await observeScreen({
       queryUia: async () => ({
         windowTitle: "1Password",
@@ -76,19 +88,31 @@ describe("screen-observer hybrid perception", () => {
         sensitiveContext: true,
         elements: [],
       }),
-      captureScreen: async () => ({
-        screenshotBase64: "c2VjcmV0LXNjcmVlbg==",
-        screenWidth: 1920,
-        screenHeight: 1080,
-        scaleFactor: 1,
+      queryOcr: async () => ({
+        ocrAvailable: true,
+        text: "Master Password: hunter2",
+        lines: ["Master Password: hunter2"],
       }),
+      captureScreen: async () => {
+        captureCalled = true;
+        return {
+          screenshotBase64: "c2VjcmV0LXNjcmVlbg==",
+          screenWidth: 1920,
+          screenHeight: 1080,
+          scaleFactor: 1,
+        };
+      },
     });
 
+    assert.equal(captureCalled, false);
     assert.equal(obs.sensitiveContext, true);
     assert.equal(obs.screenshotBase64, "");
+    assert.equal(obs.screenshotSent, false);
+    assert.equal(obs.ocrText, "");
+    assert.deepEqual(obs.ocrLines, []);
   });
 
-  test("forces screenshotBase64='' and sensitiveContext=true when uiaUnavailable is true", async () => {
+  test("forces screenshotBase64='', ocrText='', screenshotSent=false, and sensitiveContext=true when uiaUnavailable is true", async () => {
     const obs = await observeScreen({
       queryUia: async () => ({
         windowTitle: "",
@@ -96,6 +120,11 @@ describe("screen-observer hybrid perception", () => {
         sensitiveContext: false,
         uiaUnavailable: true,
         elements: [],
+      }),
+      queryOcr: async () => ({
+        ocrAvailable: true,
+        text: "Sensitive text",
+        lines: ["Sensitive text"],
       }),
       captureScreen: async () => ({
         screenshotBase64: "c2VjcmV0LXNjcmVlbg==",
@@ -108,6 +137,8 @@ describe("screen-observer hybrid perception", () => {
     assert.equal(obs.uiaUnavailable, true);
     assert.equal(obs.sensitiveContext, true);
     assert.equal(obs.screenshotBase64, "");
+    assert.equal(obs.screenshotSent, false);
+    assert.equal(obs.ocrText, "");
   });
 
   test("queryWindowsUiaTree fails closed on missing script, spawn error, non-zero exit, invalid JSON, and timeout", async () => {
@@ -227,5 +258,162 @@ describe("screen-observer hybrid perception", () => {
     const res = await capturePrimaryScreen();
     assert.equal(res.screenshotBase64, Buffer.from("fallback").toString("base64"));
     assert.deepEqual(res.displayBounds, { x: 0, y: 0, width: 1920, height: 1080 });
+  });
+
+  test("skips captureScreen when screenshotBudgetRemaining is 0 or includeScreenshot is false", async () => {
+    let captureCount = 0;
+    const obsBudget = await observeScreen({
+      screenshotBudgetRemaining: 0,
+      queryUia: async () => ({
+        windowTitle: "App",
+        processName: "app",
+        sensitiveContext: false,
+        uiaUnavailable: false,
+        elements: [],
+      }),
+      queryOcr: async () => ({ ocrAvailable: true, text: "Hello", lines: ["Hello"] }),
+      captureScreen: async () => {
+        captureCount++;
+        return { screenshotBase64: "abc", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+
+    assert.equal(captureCount, 0);
+    assert.equal(obsBudget.screenshotBase64, "");
+    assert.equal(obsBudget.screenshotSent, false);
+    assert.equal(obsBudget.screenshotSkippedReason, "budget_exhausted");
+    assert.equal(obsBudget.ocrText, "Hello");
+
+    const obsDisabled = await observeScreen({
+      includeScreenshot: false,
+      queryUia: async () => ({
+        windowTitle: "App",
+        processName: "app",
+        sensitiveContext: false,
+        uiaUnavailable: false,
+        elements: [],
+      }),
+      queryOcr: async () => ({ ocrAvailable: true, text: "World", lines: ["World"] }),
+      captureScreen: async () => {
+        captureCount++;
+        return { screenshotBase64: "abc", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+
+    assert.equal(captureCount, 0);
+    assert.equal(obsDisabled.screenshotSent, false);
+    assert.equal(obsDisabled.screenshotSkippedReason, "budget_exhausted");
+  });
+
+  test("selectiveVision skips captureScreen when UIA or OCR context is rich, unless forceVision is true", async () => {
+    let captureCount = 0;
+    const fiveElements = Array.from({ length: 5 }, (_, i) => ({
+      id: i + 1,
+      type: "Button",
+      name: `Btn${i}`,
+      cx: 10,
+      cy: 10,
+    }));
+
+    const obsRichUia = await observeScreen({
+      selectiveVision: true,
+      queryUia: async () => ({
+        windowTitle: "Rich UIA",
+        processName: "app",
+        sensitiveContext: false,
+        uiaUnavailable: false,
+        elements: fiveElements,
+      }),
+      queryOcr: async () => ({ ocrAvailable: false, text: "", lines: [] }),
+      captureScreen: async () => {
+        captureCount++;
+        return { screenshotBase64: "img", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+    assert.equal(captureCount, 0);
+    assert.equal(obsRichUia.screenshotSent, false);
+    assert.equal(obsRichUia.screenshotSkippedReason, "selective_context_sufficient");
+
+    const longOcr = "This OCR text is definitely at least forty characters long.";
+    const obsRichOcr = await observeScreen({
+      selectiveVision: true,
+      queryUia: async () => ({
+        windowTitle: "Rich OCR",
+        processName: "app",
+        sensitiveContext: false,
+        uiaUnavailable: false,
+        elements: [],
+      }),
+      queryOcr: async () => ({ ocrAvailable: true, text: longOcr, lines: [longOcr] }),
+      captureScreen: async () => {
+        captureCount++;
+        return { screenshotBase64: "img", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+    assert.equal(captureCount, 0);
+    assert.equal(obsRichOcr.screenshotSent, false);
+    assert.equal(obsRichOcr.screenshotSkippedReason, "selective_context_sufficient");
+
+    const obsForced = await observeScreen({
+      selectiveVision: true,
+      forceVision: true,
+      queryUia: async () => ({
+        windowTitle: "Forced",
+        processName: "app",
+        sensitiveContext: false,
+        uiaUnavailable: false,
+        elements: fiveElements,
+      }),
+      queryOcr: async () => ({ ocrAvailable: true, text: longOcr, lines: [longOcr] }),
+      captureScreen: async () => {
+        captureCount++;
+        return { screenshotBase64: "forced-img", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+    assert.equal(captureCount, 1);
+    assert.equal(obsForced.screenshotBase64, "forced-img");
+    assert.equal(obsForced.screenshotSent, true);
+    assert.equal(obsForced.screenshotSkippedReason, "");
+  });
+
+  test("queryWindowsOcr handles non-win32, missing script, valid JSON, and errors safely", async () => {
+    assert.ok(resolveOcrHelperScript().endsWith("windows-ocr-helper.ps1"));
+
+    const nonWin = await queryWindowsOcr({ platform: "linux" });
+    assert.deepEqual(nonWin, { ocrAvailable: false, text: "", lines: [] });
+
+    const missing = await queryWindowsOcr({ platform: "win32", existsSyncFn: () => false });
+    assert.deepEqual(missing, { ocrAvailable: false, text: "", lines: [] });
+
+    const valid = await queryWindowsOcr({
+      platform: "win32",
+      existsSyncFn: () => true,
+      spawnFn: () => {
+        const child = makeMockChild();
+        queueMicrotask(() => {
+          child.stdout.emit(
+            "data",
+            Buffer.from(JSON.stringify({ ocrAvailable: true, text: "Save", lines: ["Save"] }))
+          );
+          child.emit("close", 0);
+        });
+        return child;
+      },
+    });
+    assert.deepEqual(valid, { ocrAvailable: true, text: "Save", lines: ["Save"] });
+
+    const badJson = await queryWindowsOcr({
+      platform: "win32",
+      existsSyncFn: () => true,
+      spawnFn: () => {
+        const child = makeMockChild();
+        queueMicrotask(() => {
+          child.stdout.emit("data", Buffer.from("{bad"));
+          child.emit("close", 0);
+        });
+        return child;
+      },
+    });
+    assert.deepEqual(badJson, { ocrAvailable: false, text: "", lines: [] });
   });
 });

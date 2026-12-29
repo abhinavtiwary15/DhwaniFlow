@@ -422,6 +422,14 @@ declare global {
         error?: string;
         steps?: number;
         action?: any;
+        plan?: Array<{
+          id: string;
+          index: number;
+          title: string;
+          status: string;
+          attempts?: number;
+          error?: string;
+        }>;
       }>;
       agentCancel?: (token?: { runId?: string }) => Promise<{ cancelled: boolean }>;
       agentConfirmStep?: (
@@ -439,6 +447,23 @@ declare global {
         vlmModel: string;
       }>;
       agentHideGuide?: () => Promise<{ ok: boolean }>;
+      agentListTasks?: (limit?: number) => Promise<
+        Array<{
+          runId: string;
+          goal: string;
+          status: string;
+          plan?: Array<{
+            id: string;
+            index: number;
+            title: string;
+            status: string;
+            attempts?: number;
+            error?: string;
+          }>;
+          startedAt?: number;
+          updatedAt?: number;
+        }>
+      >;
       onAgentStepUpdate?: (callback: (payload: any) => void) => () => void;
       onGuideAnnotationUpdate?: (callback: (payload: any) => void) => () => void;
 

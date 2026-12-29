@@ -1,6 +1,7 @@
 const { validateSender } = require("../ipc-security");
 const { discoverLocalRuntimes } = require("./model-discovery");
 const { SkydiveAgentLoop } = require("./agent-loop");
+const { listTaskSessions } = require("./task-store");
 
 function registerAgentIpc({
   ipcMain = require("electron").ipcMain,
@@ -92,6 +93,11 @@ function registerAgentIpc({
     validateSender(event);
     windowManager?.hideGuideOverlay?.();
     return { ok: true };
+  });
+
+  ipcMain.handle("agent:list-tasks", async (event, limit) => {
+    validateSender(event);
+    return listTaskSessions(limit);
   });
 
   return agentLoop;
