@@ -599,9 +599,9 @@ describe("privacy-first cloud boundary with controlled provider stub", () => {
           }
         },
       });
-      assert.equal(stalePrompts.length, 2);
+      assert.equal(stalePrompts.length, 1);
       assert.equal(staleRes.status, "cancelled");
-      assert.equal(requestCount, 1);
+      assert.equal(requestCount, 0);
     } finally {
       global.fetch = originalFetch;
       await new Promise((resolve) => server.close(resolve));
