@@ -108,12 +108,21 @@ function validateAndResolveAction(rawAction, elements = []) {
     if (typeof obj.text !== "string" || !obj.text.length || obj.text.length > 4000) {
       throw new Error("Type action requires non-empty text <= 4000 chars");
     }
+    const editor = Number.isInteger(obj.elementId)
+      ? elements.find((element) => element.id === obj.elementId)
+      : null;
+    if (Number.isInteger(obj.elementId) && !editor) throw new Error("Requested editor was not observed");
     return {
       action: "type",
       thought,
       ...commonMeta,
       text: obj.text,
       pressEnter: Boolean(obj.pressEnter),
+      ...(editor ? {
+        elementId: editor.id,
+        targetName: editor.name || "",
+        isPasswordTarget: Boolean(editor.isPassword),
+      } : {}),
     };
   }
 
