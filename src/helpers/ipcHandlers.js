@@ -19,6 +19,7 @@ const {
 const { broadcastToWindows } = require("./windowBroadcast");
 const { registerSttIpc, handleCancel } = require("./stt/stt-ipc");
 const { registerAgentIpc } = require("./agent/agent-ipc");
+const { queryWindowsUiaTree } = require("./agent/screen-observer");
 const {
   clearTaskSessions,
   lockTaskStoreForReset,
@@ -59,6 +60,10 @@ class IPCHandlers {
       environment = this.environmentManager;
     commandHandler.setDependencies({
       windowManager: wm,
+      getObservation: () =>
+        process.platform === "win32" &&
+        !(!app.isPackaged && process.env.NODE_ENV === "test" && process.env.DHWANIFLOW_TEST_EXECUTOR_SINK)
+          ? queryWindowsUiaTree() : {},
       clipboardManager: this.clipboardManager,
       historyEnabled: () => db.getSetting("dataRetentionEnabled", true),
       pasteOptions: () => ({
@@ -285,16 +290,16 @@ class IPCHandlers {
     ipcMain.handle("cancel-voice-command", () => ({
       cancelled: commandHandler.cancelPending(),
     }));
-    ipcMain.handle("confirm-voice-command", (_event, approved, confirmId) => {
+    ipcMain.handle("confirm-voice-command", async (_event, approved, confirmId) => {
       if (typeof approved !== "boolean") {
         throw new Error("Approval must be a literal boolean");
       }
       if (confirmId !== undefined && confirmId !== null && typeof confirmId !== "string") {
         throw new Error("Invalid confirmId");
       }
-      return {
-        confirmed: commandHandler.confirmPending(approved, confirmId ?? undefined),
-      };
+      if (!confirmId) return { confirmed: false };
+      const observation = approved ? await commandHandler.getObservation() : undefined;
+      return { confirmed: commandHandler.confirmPending(approved, confirmId, observation) };
     });
     ipcMain.handle("get-command-history", () => commandHandler.getHistory());
     ipcMain.handle("clear-command-history", () => commandHandler.clearHistory());
