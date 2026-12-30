@@ -122,19 +122,18 @@ function resolveTargetControl(action, observation) {
   const px = Number(action.x);
   const py = Number(action.y);
   if (Number.isFinite(px) && Number.isFinite(py)) {
-    const byCoords = elements.find((el) => el && pointInElement(el, px, py));
-    if (byCoords) return byCoords;
+    const byCoords = elements.filter((el) => el && pointInElement(el, px, py));
+    return byCoords.length === 1 ? byCoords[0] : null;
   }
 
   if (typeof action.targetName === "string" && action.targetName.trim()) {
     const target = action.targetName.trim().toLowerCase();
-    return (
-      elements.find((el) => {
+    const matches = elements.filter((el) => {
         if (!el) return false;
         const name = String(el.name ?? el.label ?? "").trim().toLowerCase();
         return name.length > 0 && name === target;
-      }) || null
-    );
+    });
+    return matches.length === 1 ? matches[0] : null;
   }
 
   return null;
