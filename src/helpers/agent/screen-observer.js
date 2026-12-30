@@ -23,6 +23,7 @@ function runPowerShellJsonHelper({
   timeoutMs = 4000,
   existsSyncFn = fs.existsSync,
   spawnFn = spawn,
+  input = null,
   onSuccess,
   onError,
 }) {
@@ -55,7 +56,7 @@ function runPowerShellJsonHelper({
           script,
           ...args,
         ],
-        { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
+        { windowsHide: true, stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"] }
       );
       child.stdout?.on("data", (d) => {
         if (stdout.length < 512 * 1024) stdout += d.toString("utf8");
@@ -81,6 +82,10 @@ function runPowerShellJsonHelper({
         }
         finish(onError());
       }, timeoutMs);
+      if (input !== null) {
+        child.stdin.on("error", () => finish(onError()));
+        child.stdin.end(input, "ascii");
+      }
     } catch {
       finish(onError());
     }
@@ -173,6 +178,8 @@ function queryWindowsUiaTree({
       return {
         windowTitle,
         processName,
+        processId: parsed.processId ?? null,
+        focusedControlId: String(parsed.focusedControlId || ""),
         hwnd,
         windowBounds: rawWindowBounds,
         displayBounds,
@@ -222,6 +229,7 @@ function queryWindowsOcr({
   displayBounds = null,
   windowBounds = null,
   cropBounds = null,
+  imageBase64 = null,
 } = {}) {
   const fallback = () => ({
     ocrAvailable: false,
@@ -234,7 +242,7 @@ function queryWindowsOcr({
   }
 
   const targetBounds = normalizeBounds(cropBounds || windowBounds || displayBounds);
-  const args = targetBounds
+  const args = imageBase64 ? ["-ImageStdin"] : targetBounds
     ? [
         "-X",
         String(targetBounds.x),
@@ -253,6 +261,7 @@ function queryWindowsOcr({
     timeoutMs,
     existsSyncFn,
     spawnFn,
+    input: imageBase64,
     onError: fallback,
     onSuccess: (parsed) => ({
       ocrAvailable: Boolean(parsed.ocrAvailable),
@@ -298,6 +307,7 @@ async function capturePrimaryScreen({
   maxHeight = 720,
   displayBounds: targetDisplayBounds = null,
   windowBounds: targetWindowBounds = null,
+  hwnd = null,
 } = {}) {
   const { display, displaySize, displayBounds, scaleFactor } = getTargetDisplayInfo(targetDisplayBounds);
   const normWinBounds = normalizeBounds(targetWindowBounds);
@@ -305,14 +315,18 @@ async function capturePrimaryScreen({
   const targetHeight = Math.min(maxHeight, displaySize.height);
 
   const sources = await desktopCapturer.getSources({
-    types: ["screen"],
+    types: [hwnd == null ? "screen" : "window"],
     thumbnailSize: { width: targetWidth, height: targetHeight },
   });
   const displayId = display?.id != null ? String(display.id) : null;
-  const primary =
-    (displayId
+  const primary = hwnd != null
+    ? sources.find((source) => {
+        const match = /^window:(\d+):0$/.exec(source.id || "");
+        return match && hwndEquals(match[1], hwnd);
+      })
+    : (displayId
       ? sources.find((s) => s?.display_id != null && String(s.display_id) === displayId)
-      : null) || sources[0];
+      : null);
 
   if (!primary || !primary.thumbnail) {
     return {
@@ -326,7 +340,7 @@ async function capturePrimaryScreen({
   }
 
   let thumbnailToEncode = primary.thumbnail;
-  if (normWinBounds) {
+  if (normWinBounds && hwnd == null) {
     const relX = normWinBounds.x - displayBounds.x;
     const relY = normWinBounds.y - displayBounds.y;
     const clampedX = Math.max(0, Math.min(displayBounds.width, relX));
@@ -411,6 +425,12 @@ function hasUiaIdentityChanged(beforeUia, afterUia, targetHwnd = null) {
   if (!afterUia) return true;
   if ((beforeUia?.windowTitle || "") !== (afterUia?.windowTitle || "")) return true;
   if ((beforeUia?.processName || "") !== (afterUia?.processName || "")) return true;
+  if (beforeUia?.processId !== afterUia.processId || afterUia.occluded) return true;
+  for (const key of ["windowBounds", "displayBounds"]) {
+    const before = normalizeBounds(beforeUia?.[key]);
+    const after = normalizeBounds(afterUia[key]);
+    if (JSON.stringify(before) !== JSON.stringify(after)) return true;
+  }
   if (beforeUia?.hwnd != null || afterUia?.hwnd != null) {
     if (!hwndEquals(beforeUia?.hwnd, afterUia?.hwnd)) return true;
   }
@@ -422,6 +442,7 @@ function hasUiaIdentityChanged(beforeUia, afterUia, targetHwnd = null) {
 
 async function observeScreen({
   includeScreenshot = true,
+  readPixelsForOcr = false,
   selectiveVision = false,
   forceVision = false,
   screenshotBudgetRemaining = Infinity,
@@ -501,8 +522,20 @@ async function observeScreen({
     cropBounds: normWindowBounds || effectiveDisplayBounds,
   };
 
-  const ocr = await queryOcr(targetBinding);
   const elements = Array.isArray(uia?.elements) ? uia.elements : [];
+  // OCR and vision must use the same HWND-bound image. Never sample the desktop
+  // when a window source is missing or when it contains password controls.
+  const usesNativeOcr = queryOcr === queryWindowsOcr;
+  const canCapture = (readPixelsForOcr || (includeScreenshot && screenshotBudgetRemaining > 0)) &&
+    !uia?.occluded && !elements.some((element) => element.isPassword);
+  const windowFrame = usesNativeOcr && canCapture &&
+    (readPixelsForOcr || !selectiveVision || forceVision || elements.length < 5)
+    ? await captureScreen(targetBinding) : null;
+  const ocr = usesNativeOcr
+    ? (windowFrame?.screenshotBase64
+      ? await queryOcr({ imageBase64: windowFrame.screenshotBase64 })
+      : null)
+    : await queryOcr(targetBinding);
   const rawOcrText = typeof ocr?.text === "string" ? ocr.text : "";
   const rawOcrLines = Array.isArray(ocr?.lines) ? ocr.lines : [];
 
@@ -513,7 +546,7 @@ async function observeScreen({
   const ocrLines = rawOcrLines;
   let screenData = null;
 
-  if (!includeScreenshot || screenshotBudgetRemaining <= 0) {
+  if (!includeScreenshot || !canCapture) {
     screenshotSkippedReason = "budget_exhausted";
   } else if (
     selectiveVision &&
@@ -522,7 +555,7 @@ async function observeScreen({
   ) {
     screenshotSkippedReason = "selective_context_sufficient";
   } else {
-    screenData = await captureScreen(targetBinding);
+    screenData = usesNativeOcr ? windowFrame : await captureScreen(targetBinding);
     screenshotBase64 = screenData?.screenshotBase64 || "";
     screenshotSent = Boolean(screenshotBase64);
     if (!screenshotSent) {
@@ -556,6 +589,9 @@ async function observeScreen({
     timestamp: Date.now(),
     windowTitle: targetBinding.windowTitle,
     processName: targetBinding.processName,
+    processId: uia?.processId,
+    ...(Object.hasOwn(uia || {}, "focusedControlId") ? { focusedControlId: uia.focusedControlId } : {}),
+    targetDirected: executionMode === "background",
     hwnd: targetBinding.hwnd,
     sensitiveContext: false,
     uiaUnavailable: false,
