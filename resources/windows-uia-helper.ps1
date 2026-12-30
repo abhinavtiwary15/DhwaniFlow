@@ -139,6 +139,16 @@ $sensitiveProcesses = @("CredentialUIBroker", "LockApp", "consent", "1Password",
 $isSensitive = ($procName -in $sensitiveProcesses)
 
 $elements = New-Object System.Collections.ArrayList
+$focusedControlId = ""
+if (-not $isSensitive -and $hwnd -eq [DhwaniFlowWinFocus]::GetForegroundWindow()) {
+    try {
+        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+        if ($focused -and $focused.Current.ProcessId -eq $pidOut) {
+            $isSensitive = [bool]$focused.Current.IsPassword
+            if (-not $isSensitive) { $focusedControlId = $focused.GetRuntimeId() -join ":" }
+        }
+    } catch {}
+}
 
 if (-not $isSensitive) {
     try {
@@ -187,6 +197,7 @@ if (-not $isSensitive) {
                     $h = [int][Math]::Round($rect.Height)
                     [void]$elements.Add(@{
                         id = $idx
+                        runtimeId = $el.GetRuntimeId() -join ":"
                         type = $typeName
                         name = $(if ($isPassword) { "[PASSWORD]" } else { $name })
                         isPassword = $isPassword
@@ -208,6 +219,8 @@ if (-not $isSensitive) {
     hwnd = $hwndString
     windowTitle = $winTitle
     processName = $procName
+    processId = $pidOut
+    focusedControlId = $focusedControlId
     sensitiveContext = $isSensitive
     uiaUnavailable = $false
     occluded = $isOccluded
