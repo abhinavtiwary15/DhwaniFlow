@@ -118,6 +118,7 @@ function buildHelperCliArgs(payload = {}) {
   if (payload.targetName) {
     args.push("-ElementName", String(payload.targetName));
   }
+  if (payload.controlId) args.push("-ControlId", String(payload.controlId));
   if (Number.isFinite(payload.x)) {
     args.push("-X", String(Math.round(payload.x)));
   }
@@ -239,6 +240,8 @@ function runBackgroundHelper(payload, deps = {}, signal) {
             const parsed = JSON.parse(trimmed);
             finish({
               success: Boolean(parsed.success),
+              dispatched: parsed.dispatched === true,
+              controlId: String(parsed.controlId || ""),
               background: true,
               method: String(parsed.method || "none"),
               hwnd: parsed.hwnd ? String(parsed.hwnd) : "",
@@ -389,7 +392,14 @@ async function executeBackgroundAction(action, observation, deps = {}, signal) {
     const lockedRes = await withTargetLock(
       lockKey,
       async () => {
-        const preCheck = await readbackBackgroundTarget(targetWindow, deps, signal);
+        const readbackTarget = {
+          ...targetWindow,
+          ...(payload.action === "type" ? {
+            elementId: payload.elementId,
+            targetName: payload.targetName,
+          } : {}),
+        };
+        const preCheck = await readbackBackgroundTarget(readbackTarget, deps, signal);
         if (signal?.aborted || preCheck?.method === "cancelled") {
           return {
             success: false,
@@ -415,14 +425,18 @@ async function executeBackgroundAction(action, observation, deps = {}, signal) {
           };
         }
 
-        const res = await runHelper(payload, deps, signal);
+        if (payload.action === "type" && runHelper === runBackgroundHelper && !preCheck.controlId) {
+          return { success: false, dispatched: false, background: true, method: "validation", error: "Editor identity unavailable" };
+        }
+        const res = await runHelper({ ...payload, ...(payload.action === "type" && preCheck.controlId ? { controlId: preCheck.controlId } : {}) }, deps, signal);
         const success = Boolean(res?.success);
         const method = String(res?.method || "background-helper");
         const resolvedHwnd = String(res?.hwnd || targetWindow.hwnd || "");
         if (!success) {
           return {
             success: false,
-            dispatched: false,
+            dispatched: res?.dispatched === true || res?.method === "cancelled" ||
+              /timed out|empty output|exited/.test(String(res?.error || "")),
             background: true,
             method,
             hwnd: resolvedHwnd,
@@ -455,11 +469,14 @@ async function executeBackgroundAction(action, observation, deps = {}, signal) {
           deps,
           signal
         );
-        const readbackText = typeof postReadback?.text === "string" ? postReadback.text : "";
-        let readbackVerified = Boolean(postReadback?.success);
+        const matchingControl = !preCheck.controlId || preCheck.controlId === postReadback?.controlId;
+        const readbackText = matchingControl && typeof postReadback?.text === "string" ? postReadback.text : "";
+        const beforeReadbackText = typeof preCheck?.text === "string" ? preCheck.text : "";
+        let readbackVerified = matchingControl && Boolean(postReadback?.success);
         if (readbackVerified && payload.action === "type" && typeof payload.text === "string" && payload.text.trim()) {
-          const snippet = payload.text.trim().toLowerCase().slice(0, 24);
-          readbackVerified = readbackText.toLowerCase().includes(snippet);
+          const typed = payload.text.trim().toLowerCase();
+          readbackVerified = readbackText.toLowerCase().includes(typed) &&
+            !beforeReadbackText.toLowerCase().includes(typed);
         }
 
         return {
@@ -469,6 +486,7 @@ async function executeBackgroundAction(action, observation, deps = {}, signal) {
           method,
           hwnd: resolvedHwnd,
           readbackText,
+          beforeReadbackText,
           readbackVerified,
           error: String(res?.error || ""),
         };
