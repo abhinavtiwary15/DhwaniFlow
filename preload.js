@@ -257,6 +257,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   agentHideGuide: () => ipcRenderer.invoke("agent:hide-guide"),
   agentListTasks: (limit) => ipcRenderer.invoke("agent:list-tasks", limit),
   agentListActiveTasks: () => ipcRenderer.invoke("agent:list-active"),
+  agentListWindows: () => ipcRenderer.invoke("agent:list-windows"),
   onAgentStepUpdate: registerListener(
     "agent-step-update",
     (callback) => (_event, payload) => callback(payload)

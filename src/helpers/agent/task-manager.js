@@ -37,6 +37,7 @@ class AgentTaskManager {
       runId: entry.runId,
       goal: entry.goal,
       executionMode: entry.executionMode,
+      targetWindow: entry.targetWindow || null,
       status: entry.status,
       step: entry.step,
       startedAt: entry.startedAt,

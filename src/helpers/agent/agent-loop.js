@@ -490,6 +490,10 @@ function verifyPostActionEffect({
           verificationReason: `Focus changed from "${before?.processName}" to "${after?.processName}" during click`,
         };
       }
+      const clickReadbackChanged =
+        typeof execResult?.readbackText === "string" &&
+        execResult.readbackText.length > 0 &&
+        execResult.readbackText !== String(before?.readbackText ?? "");
       if (action.expectedEffect) {
         if (hasExpectedEffectEvidence(action.expectedEffect, before, after, elementsChanged, titleChanged)) {
           return {
@@ -502,15 +506,15 @@ function verifyPostActionEffect({
           verificationReason: `Expected effect "${action.expectedEffect}" was not observed after click`,
         };
       }
-      if (elementsChanged || titleChanged) {
+      if (elementsChanged || titleChanged || clickReadbackChanged) {
         return {
           verificationStatus: "verified",
-          verificationReason: "Observed target element or windowTitle change after click",
+          verificationReason: "Observed target element, windowTitle, or readback change after click",
         };
       }
       return {
         verificationStatus: "no_effect",
-        verificationReason: "No target element or windowTitle change observed after click",
+        verificationReason: "No target element, windowTitle, or readback change observed after click",
       };
     }
 
@@ -523,15 +527,19 @@ function verifyPostActionEffect({
           verificationReason: `Focus changed from "${before?.processName}" to "${after?.processName}" during ${action.action}`,
         };
       }
-      if (elementsChanged || titleChanged || ocrChanged) {
+      const actionReadbackChanged =
+        typeof execResult?.readbackText === "string" &&
+        execResult.readbackText.length > 0 &&
+        execResult.readbackText !== String(before?.readbackText ?? "");
+      if (elementsChanged || titleChanged || ocrChanged || actionReadbackChanged) {
         return {
           verificationStatus: "verified",
-          verificationReason: `Observed elements, windowTitle, or OCR delta on target after ${action.action}`,
+          verificationReason: `Observed elements, windowTitle, OCR, or readback delta on target after ${action.action}`,
         };
       }
       return {
         verificationStatus: "no_effect",
-        verificationReason: `No target elements, windowTitle, or OCR change observed after ${action.action}`,
+        verificationReason: `No target elements, windowTitle, OCR, or readback change observed after ${action.action}`,
       };
     }
   }
@@ -848,6 +856,7 @@ class SkydiveAgentLoop {
             windowTitle: targetWindow.windowTitle || "",
           }
         : null;
+    let backgroundTargetConfirmed = Boolean(mode === "background" && boundTarget?.hwnd);
 
     const bindTargetFromObservation = (obs) => {
       if (mode !== "background" || boundTarget?.hwnd || !obs?.hwnd) return;
@@ -1057,7 +1066,22 @@ class SkydiveAgentLoop {
           observation: fastObservation,
         });
 
-        if (fastSafety.decision === "confirm") {
+        const needsFastTargetBindingConfirm =
+          mode === "background" &&
+          !backgroundTargetConfirmed &&
+          MUTATING_ACTIONS.has(fastAction?.action);
+
+        if (fastSafety.decision === "confirm" || needsFastTargetBindingConfirm) {
+          const boundTitle = boundTarget?.windowTitle || fastObservation?.windowTitle || "unknown";
+          const boundProc = boundTarget?.processName || fastObservation?.processName || "unknown";
+          const boundHwndVal = boundTarget?.hwnd || fastObservation?.hwnd || "unknown";
+          const bindingPrompt = `Background execution bound to target window ${boundTitle} (${boundProc}, hwnd=${boundHwndVal}). Confirm to proceed?`;
+          const confirmMessage = needsFastTargetBindingConfirm
+            ? fastSafety.decision === "confirm"
+              ? `${bindingPrompt} (${fastSafety.reason})`
+              : bindingPrompt
+            : fastSafety.reason;
+
           const confirmationPromise = this._waitForConfirmation(
             runId,
             fastStep,
@@ -1069,7 +1093,7 @@ class SkydiveAgentLoop {
             step: fastStep,
             actionId: fastBinding.actionId,
             action: fastAction,
-            message: fastSafety.reason,
+            message: confirmMessage,
           });
           const approved = await confirmationPromise;
           if (!approved || controller.signal.aborted) {
@@ -1079,6 +1103,9 @@ class SkydiveAgentLoop {
             await persistSession("cancelled", { fastPath: true });
             emit({ status: "cancelled", step: fastStep, message: "Action declined or cancelled" });
             return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
+          }
+          if (needsFastTargetBindingConfirm) {
+            backgroundTargetConfirmed = true;
           }
         }
 
@@ -1172,6 +1199,14 @@ class SkydiveAgentLoop {
             }
             const cancelledAfterFastObs = await abortIfCancelled();
             if (cancelledAfterFastObs) return cancelledAfterFastObs;
+          }
+          if (
+            mode === "background" &&
+            fastPostObs &&
+            typeof fastRes?.readbackText === "string" &&
+            fastPostObs.readbackText === undefined
+          ) {
+            fastPostObs = { ...fastPostObs, readbackText: fastRes.readbackText };
           }
 
           let { verificationStatus, verificationReason } = verifyPostActionEffect({
@@ -1733,7 +1768,22 @@ class SkydiveAgentLoop {
           action,
           observation,
         });
-        if (safety.decision === "confirm") {
+        const needsTargetBindingConfirm =
+          mode === "background" &&
+          !backgroundTargetConfirmed &&
+          MUTATING_ACTIONS.has(action?.action);
+
+        if (safety.decision === "confirm" || needsTargetBindingConfirm) {
+          const boundTitle = boundTarget?.windowTitle || observation?.windowTitle || "unknown";
+          const boundProc = boundTarget?.processName || observation?.processName || "unknown";
+          const boundHwndVal = boundTarget?.hwnd || observation?.hwnd || "unknown";
+          const bindingPrompt = `Background execution bound to target window ${boundTitle} (${boundProc}, hwnd=${boundHwndVal}). Confirm to proceed?`;
+          const confirmMessage = needsTargetBindingConfirm
+            ? safety.decision === "confirm"
+              ? `${bindingPrompt} (${safety.reason})`
+              : bindingPrompt
+            : safety.reason;
+
           const confirmationPromise = this._waitForConfirmation(
             runId,
             step,
@@ -1745,7 +1795,7 @@ class SkydiveAgentLoop {
             step,
             actionId: actionBinding.actionId,
             action,
-            message: safety.reason,
+            message: confirmMessage,
           });
           const approved = await confirmationPromise;
           if (!approved || controller.signal.aborted) {
@@ -1755,6 +1805,9 @@ class SkydiveAgentLoop {
             await persistSession("cancelled");
             emit({ status: "cancelled", step, message: "Action declined or cancelled" });
             return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
+          }
+          if (needsTargetBindingConfirm) {
+            backgroundTargetConfirmed = true;
           }
         }
 
@@ -1820,6 +1873,14 @@ class SkydiveAgentLoop {
           }
           const cancelledAfterObserve = await abortIfCancelled();
           if (cancelledAfterObserve) return cancelledAfterObserve;
+        }
+        if (
+          mode === "background" &&
+          postObs &&
+          typeof execResult?.readbackText === "string" &&
+          postObs.readbackText === undefined
+        ) {
+          postObs = { ...postObs, readbackText: execResult.readbackText };
         }
 
         let { verificationStatus, verificationReason } = verifyPostActionEffect({

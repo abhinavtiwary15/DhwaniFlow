@@ -87,6 +87,10 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
   const [agentGoal, setAgentGoal] = useState("");
   const [voiceMode, setVoiceMode] = useState<"dictation" | "agent">("agent");
   const [executionMode, setExecutionMode] = useState<"foreground" | "background">("foreground");
+  const [availableWindows, setAvailableWindows] = useState<
+    Array<{ hwnd: string; processName: string; windowTitle: string }>
+  >([]);
+  const [selectedTargetHwnd, setSelectedTargetHwnd] = useState<string>("");
   const [agentStatus, setAgentStatus] = useState<AgentStatusState | null>(null);
   const [agentRunning, setAgentRunning] = useState(false);
   const [activeTasks, setActiveTasks] = useState<Record<string, ActiveAgentTask>>({});
@@ -136,6 +140,23 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
       })
       .catch(() => {});
   }, []);
+
+  const refreshBackgroundWindows = useCallback(() => {
+    window.electronAPI
+      ?.agentListWindows?.()
+      .then((windows) => {
+        if (Array.isArray(windows)) {
+          setAvailableWindows(windows);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (executionMode === "background") {
+      refreshBackgroundWindows();
+    }
+  }, [executionMode, refreshBackgroundWindows]);
 
   useEffect(() => {
     const dispose = window.electronAPI?.onAgentStepUpdate?.((payload) => {
@@ -200,9 +221,14 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
     }
 
     try {
+      const selectedTargetWindow =
+        mode === "background" && selectedTargetHwnd
+          ? availableWindows.find((w) => w.hwnd === selectedTargetHwnd) || null
+          : null;
       const res = await window.electronAPI?.agentRun?.({
         goal: trimmedGoal,
         executionMode: mode,
+        ...(selectedTargetWindow ? { targetWindow: selectedTargetWindow } : {}),
       });
       if (res) {
         if (res.runId && TERMINAL_AGENT_STATUSES.has(res.status)) {
@@ -372,6 +398,31 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                       Background
                     </button>
                   </div>
+                  {executionMode === "background" && (
+                    <div className="flex items-center gap-1">
+                      <select
+                        aria-label="Target window"
+                        value={selectedTargetHwnd}
+                        onChange={(e) => setSelectedTargetHwnd(e.target.value)}
+                        className="h-7 max-w-[180px] rounded-lg border border-border/60 bg-background/80 px-2 text-[11px] text-foreground focus:outline-none"
+                      >
+                        <option value="">Auto-bind (confirm first)</option>
+                        {availableWindows.map((win) => (
+                          <option key={win.hwnd} value={win.hwnd}>
+                            {win.windowTitle} ({win.processName || win.hwnd})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={refreshBackgroundWindows}
+                        title="Refresh target windows"
+                        className="h-7 rounded-lg border border-border/60 bg-background/80 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        ↻
+                      </button>
+                    </div>
+                  )}
                   <div
                     role="group"
                     aria-label="Voice destination"

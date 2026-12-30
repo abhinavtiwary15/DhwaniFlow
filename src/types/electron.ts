@@ -415,7 +415,13 @@ declare global {
         lmstudio: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
       }>;
       agentRun?: (
-        goal: string | { goal: string; executionMode?: "foreground" | "background" }
+        goal:
+          | string
+          | {
+              goal: string;
+              executionMode?: "foreground" | "background";
+              targetWindow?: { hwnd: string; processName?: string; windowTitle?: string } | null;
+            }
       ) => Promise<{
         status: string;
         runId?: string;
@@ -475,9 +481,17 @@ declare global {
           runId: string;
           goal: string;
           executionMode: "foreground" | "background";
+          targetWindow?: { hwnd: string; processName?: string; windowTitle?: string } | null;
           status: string;
           step: number;
           startedAt: number;
+        }>
+      >;
+      agentListWindows?: () => Promise<
+        Array<{
+          hwnd: string;
+          processName: string;
+          windowTitle: string;
         }>
       >;
       onAgentStepUpdate?: (

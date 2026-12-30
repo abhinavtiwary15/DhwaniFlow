@@ -136,6 +136,8 @@ describe("background native WinForms fixture", () => {
         assert.equal(typeRes.dispatched, true);
         assert.equal(typeRes.background, true);
         assert.equal(typeRes.hwnd.toLowerCase(), hwndA.toLowerCase());
+        assert.equal(typeRes.readbackText, typedText);
+        assert.equal(typeRes.readbackVerified, true);
 
         const afterState = await getHostState();
         assert.equal(afterState.x, beforeState.x, "Host cursor X must remain unchanged");

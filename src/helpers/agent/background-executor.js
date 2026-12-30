@@ -4,7 +4,39 @@ const { spawn } = require("node:child_process");
 
 const targetLocks = new Map();
 
-async function withTargetLock(targetKey, fn) {
+function hwndEquals(a, b) {
+  if (a === null || a === undefined || b === null || b === undefined) return false;
+  const sa = String(a).trim().toLowerCase();
+  const sb = String(b).trim().toLowerCase();
+  if (!sa || !sb) return false;
+  if (sa === sb) return true;
+  const na = Number(sa);
+  const nb = Number(sb);
+  return Number.isFinite(na) && Number.isFinite(nb) && na === nb;
+}
+
+function processNameMatches(expected, actual) {
+  const e = String(expected || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+  const a = String(actual || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+  if (!e || !a) return true;
+  return e === a;
+}
+
+async function withTargetLock(targetKey, fn, signal) {
+  if (signal?.aborted) {
+    return {
+      success: false,
+      cancelled: true,
+      error: "Cancelled while waiting for target lock",
+    };
+  }
+
   const key = String(targetKey || "default");
   const prev = targetLocks.get(key) || Promise.resolve();
   let release;
@@ -14,7 +46,36 @@ async function withTargetLock(targetKey, fn) {
   const queued = prev.then(() => next);
   targetLocks.set(key, queued);
   try {
-    await prev;
+    if (signal) {
+      const abortedWhileWaiting = await new Promise((resolve) => {
+        if (signal.aborted) {
+          resolve(true);
+          return;
+        }
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          resolve(true);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        prev.then(() => {
+          if (settled) return;
+          settled = true;
+          signal.removeEventListener("abort", onAbort);
+          resolve(false);
+        });
+      });
+      if (abortedWhileWaiting || signal.aborted) {
+        return {
+          success: false,
+          cancelled: true,
+          error: "Cancelled while waiting for target lock",
+        };
+      }
+    } else {
+      await prev;
+    }
     return await fn();
   } finally {
     release();
@@ -324,19 +385,110 @@ async function executeBackgroundAction(action, observation, deps = {}, signal) {
   }
 
   const lockKey = targetWindow.hwnd.toLowerCase();
-  const dispatchToHelper = (payload) =>
-    withTargetLock(lockKey, async () => {
-      const res = await runHelper(payload, deps, signal);
-      const success = Boolean(res?.success);
+  const dispatchToHelper = async (payload) => {
+    const lockedRes = await withTargetLock(
+      lockKey,
+      async () => {
+        const preCheck = await readbackBackgroundTarget(targetWindow, deps, signal);
+        if (signal?.aborted || preCheck?.method === "cancelled") {
+          return {
+            success: false,
+            dispatched: false,
+            cancelled: true,
+            background: true,
+            method: "cancelled",
+            hwnd: targetWindow.hwnd,
+            error: "Action cancelled",
+          };
+        }
+
+        const hwndMismatch = Boolean(preCheck?.hwnd) && !hwndEquals(preCheck.hwnd, targetWindow.hwnd);
+        const procMismatch = !processNameMatches(targetWindow.processName, preCheck?.processName);
+        if (!preCheck?.success || hwndMismatch || procMismatch) {
+          return {
+            success: false,
+            dispatched: false,
+            background: true,
+            method: "validation",
+            hwnd: targetWindow.hwnd,
+            error: "Bound target window closed or changed",
+          };
+        }
+
+        const res = await runHelper(payload, deps, signal);
+        const success = Boolean(res?.success);
+        const method = String(res?.method || "background-helper");
+        const resolvedHwnd = String(res?.hwnd || targetWindow.hwnd || "");
+        if (!success) {
+          return {
+            success: false,
+            dispatched: false,
+            background: true,
+            method,
+            hwnd: resolvedHwnd,
+            readbackText: "",
+            readbackVerified: false,
+            error: String(res?.error || ""),
+          };
+        }
+
+        if (deps.skipReadback === true) {
+          return {
+            success: true,
+            dispatched: true,
+            background: true,
+            method,
+            hwnd: resolvedHwnd,
+            readbackVerified: false,
+            error: String(res?.error || ""),
+          };
+        }
+
+        const postReadback = await readbackBackgroundTarget(
+          {
+            hwnd: resolvedHwnd || targetWindow.hwnd,
+            processName: targetWindow.processName,
+            windowTitle: targetWindow.windowTitle,
+            elementId: payload.elementId,
+            targetName: payload.targetName,
+          },
+          deps,
+          signal
+        );
+        const readbackText = typeof postReadback?.text === "string" ? postReadback.text : "";
+        let readbackVerified = Boolean(postReadback?.success);
+        if (readbackVerified && payload.action === "type" && typeof payload.text === "string" && payload.text.trim()) {
+          const snippet = payload.text.trim().toLowerCase().slice(0, 24);
+          readbackVerified = readbackText.toLowerCase().includes(snippet);
+        }
+
+        return {
+          success: true,
+          dispatched: true,
+          background: true,
+          method,
+          hwnd: resolvedHwnd,
+          readbackText,
+          readbackVerified,
+          error: String(res?.error || ""),
+        };
+      },
+      signal
+    );
+
+    if (lockedRes?.cancelled && lockedRes.dispatched === undefined) {
       return {
-        success,
-        dispatched: success,
+        success: false,
+        dispatched: false,
+        cancelled: true,
         background: true,
-        method: String(res?.method || "background-helper"),
-        hwnd: String(res?.hwnd || targetWindow.hwnd || ""),
-        error: String(res?.error || ""),
+        method: "cancelled",
+        hwnd: targetWindow.hwnd,
+        error: lockedRes.error || "Cancelled while waiting for target lock",
       };
-    });
+    }
+    return lockedRes;
+  };
 
   switch (action.action) {
     case "click":
@@ -416,9 +568,149 @@ async function executeBackgroundAction(action, observation, deps = {}, signal) {
   }
 }
 
+function readbackBackgroundTarget(target = {}, deps = {}, signal) {
+  const runHelper = deps.runHelper || runBackgroundHelper;
+  return runHelper(
+    {
+      action: "readback",
+      hwnd: target?.hwnd ? String(target.hwnd) : "",
+      processName: target?.processName || "",
+      windowTitle: target?.windowTitle || "",
+      ...(Number.isInteger(target?.elementId) && target.elementId > 0
+        ? { elementId: target.elementId }
+        : {}),
+      ...(target?.targetName ? { targetName: String(target.targetName) } : {}),
+    },
+    deps,
+    signal
+  );
+}
+
+function listBackgroundWindows(deps = {}, signal) {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== "win32") {
+    return Promise.resolve([]);
+  }
+  if (signal?.aborted) {
+    return Promise.resolve([]);
+  }
+  if (typeof deps.listWindowsFn === "function") {
+    return Promise.resolve(deps.listWindowsFn(signal));
+  }
+
+  const spawnFn = deps.spawnFn || spawn;
+  const timeoutMs = Number.isFinite(deps.timeoutMs) ? deps.timeoutMs : 5000;
+  const psCommand = [
+    "Add-Type @'",
+    "using System;",
+    "using System.Collections.Generic;",
+    "using System.Runtime.InteropServices;",
+    "using System.Text;",
+    "public class DhwaniFlowWinEnum {",
+    "  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);",
+    '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);',
+    '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+    '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+    '  [DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
+    "  public static List<IntPtr> List() {",
+    "    var res = new List<IntPtr>();",
+    "    EnumWindows((h, l) => { if (IsWindowVisible(h)) res.Add(h); return true; }, IntPtr.Zero);",
+    "    return res;",
+    "  }",
+    "}",
+    "'@",
+    "$out = @()",
+    "foreach ($h in [DhwaniFlowWinEnum]::List()) {",
+    "  $sb = New-Object System.Text.StringBuilder 512",
+    "  [void][DhwaniFlowWinEnum]::GetWindowText($h, $sb, 512)",
+    "  $title = $sb.ToString().Trim()",
+    "  if ([string]::IsNullOrWhiteSpace($title)) { continue }",
+    "  $wpid = [uint32]0",
+    "  [void][DhwaniFlowWinEnum]::GetWindowThreadProcessId($h, [ref]$wpid)",
+    '  $procName = ""',
+    "  if ($wpid -ne 0) { try { $p = Get-Process -Id $wpid -ErrorAction SilentlyContinue; if ($p) { $procName = [string]$p.ProcessName } } catch {} }",
+    '  $out += [pscustomobject]@{ hwnd = ("0x{0:X}" -f $h.ToInt64()); processName = $procName; windowTitle = $title }',
+    "}",
+    "$out | ConvertTo-Json -Compress",
+  ].join("; ");
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = "";
+    let child;
+    let timer;
+
+    const finish = (rows) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(rows);
+    };
+
+    const onAbort = () => {
+      try {
+        child?.kill();
+      } catch {}
+      finish([]);
+    };
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      child = spawnFn(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psCommand],
+        { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
+      );
+
+      child.stdout?.on("data", (chunk) => {
+        if (stdout.length < 256 * 1024) {
+          stdout += chunk.toString("utf8");
+        }
+      });
+
+      child.once("error", () => finish([]));
+      child.once("close", () => {
+        const trimmed = stdout.trim();
+        if (!trimmed) {
+          finish([]);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(trimmed);
+          const arr = Array.isArray(parsed) ? parsed : [parsed];
+          finish(
+            arr
+              .filter((w) => w && typeof w === "object" && w.hwnd)
+              .map((w) => ({
+                hwnd: String(w.hwnd),
+                processName: String(w.processName || ""),
+                windowTitle: String(w.windowTitle || ""),
+              }))
+          );
+        } catch {
+          finish([]);
+        }
+      });
+
+      timer = setTimeout(() => {
+        try {
+          child?.kill();
+        } catch {}
+        finish([]);
+      }, timeoutMs);
+    } catch {
+      finish([]);
+    }
+  });
+}
+
 module.exports = {
   executeBackgroundAction,
   runBackgroundHelper,
+  readbackBackgroundTarget,
+  listBackgroundWindows,
   resolveBackgroundHelperScript,
   buildHelperCliArgs,
   withTargetLock,

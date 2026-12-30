@@ -492,4 +492,111 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
       /Invalid confirmation token/
     );
   });
+
+  test("Stage 4: background mode without explicit targetWindow emits target-binding confirm_required before mutating action", async () => {
+    const loop = new SkydiveAgentLoop();
+    const confirmMessages = [];
+    let executedCount = 0;
+
+    // 1. Without explicit targetWindow -> emits confirm_required with bound target details; declining aborts with 0 executions
+    const declinedRes = await loop.run({
+      goal: "click save button",
+      executionMode: "background",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        ...makeSimpleObservation("Report.txt - Notepad", "notepad"),
+        hwnd: "0xABCD",
+      }),
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Save",
+        x: 50,
+        y: 60,
+        button: "left",
+      }),
+      execute: async () => {
+        executedCount += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          confirmMessages.push(u.message);
+          loop.confirmStep(false, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+
+    assert.equal(declinedRes.status, "cancelled");
+    assert.equal(executedCount, 0);
+    assert.equal(confirmMessages.length, 1);
+    assert.match(
+      confirmMessages[0],
+      /Background execution bound to target window Report\.txt - Notepad \(notepad, hwnd=0xABCD\)\. Confirm to proceed\?/
+    );
+
+    // 2. With explicit targetWindow -> proceeds without target-binding confirm_required and verifies via execResult.readbackText
+    let explicitConfirmCount = 0;
+    let planCalls = 0;
+    const explicitLoop = new SkydiveAgentLoop();
+    const explicitRes = await explicitLoop.run({
+      goal: "type hello into notepad",
+      executionMode: "background",
+      targetWindow: { hwnd: "0xABCD", processName: "notepad", windowTitle: "Report.txt - Notepad" },
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        ...makeSimpleObservation("Report.txt - Notepad", "notepad"),
+        hwnd: "0xABCD",
+      }),
+      plan: async () => {
+        planCalls += 1;
+        if (planCalls === 1) {
+          return { action: "type", text: "hello", pressEnter: false };
+        }
+        return { action: "done", summary: "typed via readback" };
+      },
+      execute: async () => {
+        executedCount += 1;
+        return {
+          success: true,
+          dispatched: true,
+          background: true,
+          method: "uia:ValuePattern",
+          hwnd: "0xABCD",
+          readbackText: "hello",
+          readbackVerified: true,
+        };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          explicitConfirmCount += 1;
+        }
+      },
+    });
+
+    assert.equal(explicitRes.status, "done");
+    assert.equal(explicitConfirmCount, 0);
+    assert.equal(executedCount, 1);
+  });
+
+  test("Stage 4: agent:list-windows enforces validateSender", async () => {
+    const handlers = new Map();
+    const mockIpcMain = {
+      handle: (channel, cb) => handlers.set(channel, cb),
+    };
+    registerAgentIpc({
+      ipcMain: mockIpcMain,
+      databaseManager: { getSetting: () => "" },
+    });
+
+    const listWindowsHandler = handlers.get("agent:list-windows");
+    assert.ok(listWindowsHandler);
+
+    await assert.rejects(
+      () => listWindowsHandler({ sender: null, senderFrame: null }),
+      /IPC request rejected/
+    );
+  });
 });

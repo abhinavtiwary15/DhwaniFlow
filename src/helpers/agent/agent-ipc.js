@@ -4,6 +4,7 @@ const { validateSender } = require("../ipc-security");
 const { discoverLocalRuntimes } = require("./model-discovery");
 const { AgentTaskManager } = require("./task-manager");
 const { listTaskSessions } = require("./task-store");
+const { listBackgroundWindows } = require("./background-executor");
 
 const CLOUD_KEY_FILENAME = "cloud-key.enc";
 const CLOUD_KEY_SECRET_NAME = "skydive_cloud_api_key";
@@ -159,6 +160,7 @@ function registerAgentIpc({
     validateSender(event);
     let goal;
     let executionMode = "foreground";
+    let targetWindow = null;
     if (typeof input === "string") {
       goal = input;
     } else if (input && typeof input === "object") {
@@ -168,6 +170,21 @@ function registerAgentIpc({
           throw new Error("Invalid executionMode");
         }
         executionMode = input.executionMode;
+      }
+      if (input.targetWindow && typeof input.targetWindow === "object") {
+        const hwnd =
+          typeof input.targetWindow.hwnd === "string" ? input.targetWindow.hwnd.trim() : "";
+        const processName =
+          typeof input.targetWindow.processName === "string"
+            ? input.targetWindow.processName.trim()
+            : "";
+        const windowTitle =
+          typeof input.targetWindow.windowTitle === "string"
+            ? input.targetWindow.windowTitle.trim()
+            : "";
+        if (hwnd) {
+          targetWindow = { hwnd, processName, windowTitle };
+        }
       }
     } else {
       throw new Error("Invalid agent goal");
@@ -192,6 +209,7 @@ function registerAgentIpc({
     return taskManager.startTask({
       goal: goal.trim(),
       executionMode,
+      ...(executionMode === "background" && targetWindow ? { targetWindow } : {}),
       agentMode,
       vlmEndpoint,
       vlmModel,
@@ -314,6 +332,11 @@ function registerAgentIpc({
   ipcMain.handle("agent:list-active", async (event) => {
     validateSender(event);
     return taskManager.listActiveTasks();
+  });
+
+  ipcMain.handle("agent:list-windows", async (event) => {
+    validateSender(event);
+    return listBackgroundWindows();
   });
 
   return taskManager;
