@@ -90,7 +90,15 @@ function hasTargetWindowChanged(beforeObs, afterObs) {
   if (!beforeObs || !afterObs) return true;
   if ((beforeObs.windowTitle || "") !== (afterObs.windowTitle || "")) return true;
   if ((beforeObs.processName || "") !== (afterObs.processName || "")) return true;
+  if (beforeObs.processId !== afterObs.processId) return true;
   if (String(beforeObs.hwnd ?? "") !== String(afterObs.hwnd ?? "")) return true;
+  for (const key of ["windowBounds", "displayBounds"]) {
+    const a = beforeObs[key];
+    const b = afterObs[key];
+    if ((a || b) && (!a || !b || ["x", "y", "width", "height"].some((axis) => a[axis] !== b[axis]))) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -147,7 +155,7 @@ function hasElementMoved(beforeEl, afterEl) {
 }
 
 function revalidateBeforeDispatch(beforeObs, afterObs, action = null, binding = null) {
-  if (!afterObs || afterObs.sensitiveContext || afterObs.uiaUnavailable) {
+  if (!afterObs || afterObs.sensitiveContext || afterObs.uiaUnavailable || afterObs.privacyRedacted) {
     return {
       ok: false,
       status: "blocked",
@@ -166,7 +174,7 @@ function revalidateBeforeDispatch(beforeObs, afterObs, action = null, binding = 
 
   const boundRecipient = binding?.recipient || action?.recipient || beforeObs?.recipient || "";
   const currentRecipient = afterObs?.recipient || "";
-  if (boundRecipient && currentRecipient && boundRecipient !== currentRecipient) {
+  if (action?.action !== "click" && boundRecipient && boundRecipient !== currentRecipient) {
     return {
       ok: false,
       status: "cancelled",
@@ -175,8 +183,39 @@ function revalidateBeforeDispatch(beforeObs, afterObs, action = null, binding = 
     };
   }
 
+  const focusDirected = action?.action === "type" || action?.action === "hotkey";
+  if (focusDirected && !afterObs.targetDirected &&
+      (Object.hasOwn(beforeObs, "focusedControlId") || Object.hasOwn(afterObs, "focusedControlId")) &&
+      (!beforeObs.focusedControlId || beforeObs.focusedControlId !== afterObs.focusedControlId)) {
+    return {
+      ok: false,
+      status: "cancelled",
+      reason: "control_changed",
+      message: "Focused control could not be verified before dispatch.",
+    };
+  }
+
   if (action?.action === "click") {
+    const rect = afterObs.windowBounds;
+    if (rect && Number.isFinite(action.x) && Number.isFinite(action.y) &&
+        (action.x < rect.x || action.x >= rect.x + rect.width ||
+         action.y < rect.y || action.y >= rect.y + rect.height)) {
+      return {
+        ok: false,
+        status: "cancelled",
+        reason: "control_changed",
+        message: "Click coordinates are outside the authorized window.",
+      };
+    }
     const beforeEl = resolveTargetControl(action, beforeObs);
+    if (beforeObs.processId && !beforeEl) {
+      return {
+        ok: false,
+        status: "cancelled",
+        reason: "control_changed",
+        message: "The target does not resolve to one live control. Use Guide or select it manually.",
+      };
+    }
     const hasBoundControl =
       Boolean(beforeEl) ||
       (action.elementId !== undefined && action.elementId !== null) ||
@@ -203,12 +242,13 @@ function revalidateBeforeDispatch(beforeObs, afterObs, action = null, binding = 
         ).toLowerCase();
         const beforeRecipient = String(beforeEl.recipient ?? binding?.recipient ?? "");
         const afterRecipient = String(
-          afterEl.recipient ?? afterObs?.recipient ?? binding?.recipient ?? ""
+          afterEl.recipient ?? afterObs?.recipient ?? ""
         );
 
         if (
           beforeName !== afterName ||
           beforeRole !== afterRole ||
+          beforeEl.runtimeId !== afterEl.runtimeId ||
           beforeRecipient !== afterRecipient ||
           hasElementMoved(beforeEl, afterEl)
         ) {
@@ -224,6 +264,15 @@ function revalidateBeforeDispatch(beforeObs, afterObs, action = null, binding = 
   }
 
   return { ok: true };
+}
+
+function sameApprovalContext(before, after) {
+  const signature = (observation) => JSON.stringify({
+    text: observation.ocrText || "",
+    controls: (observation.elements || []).map(({ id, runtimeId, name, value, type, state }) =>
+      [id, runtimeId, name, value, type, state]),
+  });
+  return signature(before) === signature(after);
 }
 
 function mapFastMatchToAction(fastMatch) {
@@ -266,13 +315,13 @@ function haveElementsChanged(beforeObs, afterObs) {
 
 function hasTypedTextEvidence(action, before, after, execResult) {
   const typed = String(action?.text || "").trim().toLowerCase();
-  const snippet = typed.length > 24 ? typed.slice(0, 24) : typed;
+  if (!typed) return false;
   const afterOcr = String(after?.ocrText || "").toLowerCase();
-  if (snippet && afterOcr.includes(snippet)) {
-    return true;
-  }
+  const beforeOcr = String(before?.ocrText || "").toLowerCase();
+  if (afterOcr.includes(typed) && !beforeOcr.includes(typed)) return true;
   const readback = String(after?.readbackText || execResult?.readbackText || "").toLowerCase();
-  if (snippet && readback.includes(snippet)) {
+  const previousReadback = String(execResult?.beforeReadbackText ?? before?.readbackText ?? "").toLowerCase();
+  if (readback.includes(typed) && !previousReadback.includes(typed)) {
     return true;
   }
   const beforeEls = Array.isArray(before?.elements) ? before.elements : [];
@@ -282,16 +331,14 @@ function hasTypedTextEvidence(action, before, after, execResult) {
     if (!afterEl) continue;
     const val = String(afterEl.value ?? "").toLowerCase();
     const txt = String(afterEl.text ?? "").toLowerCase();
-    if (snippet && (val.includes(snippet) || txt.includes(snippet))) {
-      return true;
-    }
     const beforeEl =
       beforeEls.find((b) => b && afterEl.id !== undefined && b.id === afterEl.id) ||
       beforeEls[i];
-    if (beforeEl) {
-      if (String(beforeEl.value ?? "") !== String(afterEl.value ?? "")) return true;
-      if (String(beforeEl.text ?? "") !== String(afterEl.text ?? "")) return true;
-    }
+    if (action.elementId != null && afterEl.id !== action.elementId) continue;
+    if (beforeEl && (
+      (val.includes(typed) && !String(beforeEl.value ?? "").toLowerCase().includes(typed)) ||
+      (txt.includes(typed) && !String(beforeEl.text ?? "").toLowerCase().includes(typed))
+    )) return true;
   }
   return false;
 }
@@ -307,19 +354,12 @@ function buildObservationTextHaystack(obs) {
     .toLowerCase();
 }
 
-function hasExpectedEffectEvidence(expectedEffect, before, after, elementsChanged, titleChanged) {
+function hasExpectedEffectEvidence(expectedEffect, before, after) {
   const expectedLower = String(expectedEffect || "").trim().toLowerCase();
   if (!expectedLower) return false;
   const afterHaystack = buildObservationTextHaystack(after);
   const beforeHaystack = buildObservationTextHaystack(before);
-  if (afterHaystack.includes(expectedLower)) {
-    return elementsChanged || titleChanged || !beforeHaystack.includes(expectedLower);
-  }
-  const keywords = expectedLower
-    .split(/[^a-z0-9]+/)
-    .filter((w) => w.length >= 4 && !["that", "this", "with", "from", "into", "window", "dialog", "button"].includes(w));
-  if (!keywords.length) return false;
-  return keywords.some((kw) => afterHaystack.includes(kw) && !beforeHaystack.includes(kw));
+  return afterHaystack.includes(expectedLower) && !beforeHaystack.includes(expectedLower);
 }
 
 function hasUsableObservationContext(obs) {
@@ -349,7 +389,7 @@ function verifyPostActionEffect({
 
   if (!execResult?.success) {
     return {
-      verificationStatus: "no_effect",
+      verificationStatus: execResult?.dispatched ? "unknown" : "no_effect",
       verificationReason: execResult?.error || "Action execution failed",
     };
   }
@@ -472,6 +512,15 @@ function verifyPostActionEffect({
           verificationReason: `Focus changed from "${before?.processName}" to "${after?.processName}" during type`,
         };
       }
+      if (action.pressEnter) {
+        const confirmedEffect = hasExpectedEffectEvidence(action.expectedEffect, before, after);
+        return {
+          verificationStatus: confirmedEffect ? "verified" : "unknown",
+          verificationReason: confirmedEffect
+            ? "Observed the expected submission outcome"
+            : "Submission was dispatched but its outcome could not be verified",
+        };
+      }
       if (hasTypedTextEvidence(action, before, after, execResult)) {
         return {
           verificationStatus: "verified",
@@ -491,12 +540,8 @@ function verifyPostActionEffect({
           verificationReason: `Focus changed from "${before?.processName}" to "${after?.processName}" during click`,
         };
       }
-      const clickReadbackChanged =
-        typeof execResult?.readbackText === "string" &&
-        execResult.readbackText.length > 0 &&
-        execResult.readbackText !== String(before?.readbackText ?? "");
       if (action.expectedEffect) {
-        if (hasExpectedEffectEvidence(action.expectedEffect, before, after, elementsChanged, titleChanged)) {
+        if (hasExpectedEffectEvidence(action.expectedEffect, before, after)) {
           return {
             verificationStatus: "verified",
             verificationReason: `Observed expectedEffect "${action.expectedEffect}" on target`,
@@ -507,10 +552,13 @@ function verifyPostActionEffect({
           verificationReason: `Expected effect "${action.expectedEffect}" was not observed after click`,
         };
       }
-      if (elementsChanged || titleChanged || clickReadbackChanged) {
+      const targetBefore = resolveTargetControl(action, before);
+      const targetAfter = resolveTargetControl(action, after);
+      if (targetBefore && targetAfter && buildControlKey(action, targetBefore) === buildControlKey(action, targetAfter) &&
+          ["value", "state", "selected", "checked"].some((key) => targetBefore[key] !== targetAfter[key])) {
         return {
           verificationStatus: "verified",
-          verificationReason: "Observed target element, windowTitle, or readback change after click",
+          verificationReason: "Observed a state change on the clicked control",
         };
       }
       return {
@@ -520,6 +568,9 @@ function verifyPostActionEffect({
     }
 
     case "hotkey":
+      return hasExpectedEffectEvidence(action.expectedEffect, before, after)
+        ? { verificationStatus: "verified", verificationReason: "Observed the expected shortcut outcome" }
+        : { verificationStatus: "unknown", verificationReason: "Shortcut outcome could not be verified" };
     case "scroll":
     default: {
       if (beforeProc && afterProc && beforeProc !== afterProc) {
@@ -631,7 +682,7 @@ function runHelperAction(action, param1 = "", param2 = "", signal) {
   });
 }
 
-async function executeAgentAction(action, { clipboardManager, executeCommand } = {}, signal) {
+async function executeAgentAction(action, { clipboardManager, executeCommand, maySubmit } = {}, signal) {
   switch (action.action) {
     case "click": {
       const cmd =
@@ -656,9 +707,12 @@ async function executeAgentAction(action, { clipboardManager, executeCommand } =
         };
       }
       if (action.pressEnter) {
+        if (maySubmit && !(await maySubmit())) {
+          return { success: false, dispatched: true, error: "Focused field changed after paste" };
+        }
         const enterRes = await runHelperAction("press", "enter", "", signal);
         if (!enterRes?.success) {
-          return enterRes;
+          return { ...enterRes, dispatched: true };
         }
       }
       return { success: true };
@@ -798,15 +852,24 @@ class SkydiveAgentLoop {
       if (token.runId !== undefined && token.runId !== this.pendingCloudConsent.runId) {
         return false;
       }
+      if (token.requestId !== undefined && token.requestId !== this.pendingCloudConsent.requestId) {
+        return false;
+      }
     }
     this.pendingCloudConsent.resolve(approved);
     this.pendingCloudConsent = null;
     return true;
   }
 
-  _waitForCloudConsent(runId) {
+  _waitForCloudConsent(runId, requestId, timeoutMs) {
     return new Promise((resolve) => {
-      this.pendingCloudConsent = { resolve, runId };
+      const finish = (approved) => {
+        clearTimeout(timer);
+        if (this.pendingCloudConsent?.requestId === requestId) this.pendingCloudConsent = null;
+        resolve(approved);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      this.pendingCloudConsent = { resolve: finish, runId, requestId };
     });
   }
 
@@ -852,7 +915,14 @@ class SkydiveAgentLoop {
               const { executeBackgroundAction } = require("./background-executor");
               return executeBackgroundAction(act, obs, this.deps, sig);
             }
-          : (act, sig) => executeAgentAction(act, this.deps, sig);
+          : (act, sig, obs) => executeAgentAction(act, {
+              ...this.deps,
+              maySubmit: Object.hasOwn(obs || {}, "focusedControlId")
+                ? async () => revalidateBeforeDispatch(
+                    obs, await observe({ includeScreenshot: false }), act
+                  ).ok
+                : this.deps.maySubmit,
+            }, sig);
 
     const runId = providedRunId || crypto.randomUUID();
     const controller = new AbortController();
@@ -1523,11 +1593,13 @@ class SkydiveAgentLoop {
 
         const obtainCloudConsentIfNeeded = async () => {
           if (!target.requiresConsent) return true;
-          const consentPromise = this._waitForCloudConsent(runId);
+          const requestId = crypto.randomUUID();
+          const consentPromise = this._waitForCloudConsent(runId, requestId, cloudConsentTimeoutMs);
           const windowTitle = observation?.windowTitle || "";
           const provider = getEndpointProvider(target.endpoint);
           emit({
             status: "cloud_consent_required",
+            requestId,
             step,
             endpoint: target.endpoint,
             provider,
@@ -1547,6 +1619,10 @@ class SkydiveAgentLoop {
               step,
               message: "Cloud AI consent declined or cancelled; no external data transmitted.",
             });
+            return false;
+          }
+          const freshTarget = await callObserve({ includeScreenshot: false, selectiveVision: true });
+          if (controller.signal.aborted || !revalidateBeforeDispatch(observation, freshTarget).ok) {
             return false;
           }
           const grantedAt = now();
@@ -1616,7 +1692,7 @@ class SkydiveAgentLoop {
           action = await plan({
             goal,
             observation,
-            history,
+            history: target.allowCloud ? [] : history,
             endpoint: target.endpoint,
             model: target.model,
             apiKey: target.apiKey,
@@ -1646,7 +1722,7 @@ class SkydiveAgentLoop {
               action = await plan({
                 goal,
                 observation,
-                history,
+                history: target.allowCloud ? [] : history,
                 endpoint: target.endpoint,
                 model: target.model,
                 apiKey: target.apiKey,
@@ -1844,6 +1920,7 @@ class SkydiveAgentLoop {
           try {
             recheckObservation = await callObserve({
               includeScreenshot: false,
+              readPixelsForOcr: safety.decision === "confirm" && Boolean(observation.ocrText),
               selectiveVision: true,
               forceVision: false,
               screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
@@ -1857,6 +1934,13 @@ class SkydiveAgentLoop {
             action,
             actionBinding
           );
+          if (recheck.ok && safety.decision === "confirm" && observation.processId &&
+              !sameApprovalContext(observation, recheckObservation)) {
+            recheck.ok = false;
+            recheck.status = "cancelled";
+            recheck.reason = "target_changed";
+            recheck.message = "The visible context changed after approval. Review a fresh proposal.";
+          }
           if (!recheck.ok) {
             if (currentStep) {
               taskPlan = failStep(taskPlan, currentStep.id, recheck.reason);
@@ -1891,6 +1975,7 @@ class SkydiveAgentLoop {
           try {
             postObs = await callObserve({
               includeScreenshot: false,
+              readPixelsForOcr: true,
               selectiveVision: true,
               forceVision: false,
               screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
@@ -1935,6 +2020,7 @@ class SkydiveAgentLoop {
           try {
             reconcileObs = await callObserve({
               includeScreenshot: false,
+              readPixelsForOcr: true,
               selectiveVision: true,
               forceVision: false,
               screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
@@ -1960,8 +2046,8 @@ class SkydiveAgentLoop {
           }
         }
 
-        const dispatched = Boolean(execResult?.success);
-        const execSuccess = dispatched;
+        const dispatched = Boolean(execResult?.dispatched || execResult?.success);
+        const execSuccess = Boolean(execResult?.success);
         if (verificationStatus === "unknown" && isMutating) {
           forceVision = true;
           history.push({
@@ -1977,10 +2063,12 @@ class SkydiveAgentLoop {
             summary: `${action.action}${action.targetName ? ` "${action.targetName}"` : ""} -> unknown: ${verificationReason}`,
           });
           const unknownConfirmReason = "Action outcome is unknown; confirm before retrying to avoid duplicate submission.";
-          const retryConfirmPromise = this._waitForConfirmation(runId, step, confirmTimeoutMs);
+          const retryBinding = buildApprovalBinding({ runId, step, action, observation });
+          const retryConfirmPromise = this._waitForConfirmation(runId, step, confirmTimeoutMs, retryBinding);
           emit({
             status: "confirm_required",
             step,
+            actionId: retryBinding.actionId,
             action,
             reason: unknownConfirmReason,
             message: unknownConfirmReason,
