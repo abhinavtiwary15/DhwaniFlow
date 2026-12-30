@@ -41,7 +41,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
     const updates = [];
 
     const p1 = manager.startTask({
-      goal: "bg task 1",
+      goal: "inspect bg window 1",
       executionMode: "background",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
@@ -54,7 +54,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
     });
 
     const p2 = manager.startTask({
-      goal: "bg task 2",
+      goal: "inspect bg window 2",
       executionMode: "background",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
@@ -103,7 +103,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
     const bgGate = createDeferred();
 
     const fg1 = manager.startTask({
-      goal: "fg task 1",
+      goal: "check fg status 1",
       executionMode: "foreground",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
@@ -118,7 +118,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     // 2nd foreground run must return busy
     const fg2 = await manager.startTask({
-      goal: "fg task 2",
+      goal: "check fg status 2",
       executionMode: "foreground",
       agentMode: "active",
       observe: async () => makeSimpleObservation(),
@@ -128,7 +128,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     // Background run should succeed concurrently with fg1
     const bg1 = manager.startTask({
-      goal: "bg alongside fg",
+      goal: "inspect bg alongside fg",
       executionMode: "background",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
@@ -212,12 +212,16 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     // 1. Single task with pending confirmation -> omitted runId routes cleanly
     let stepCalls = 0;
+    let typedSingle = "";
     const pSingle = manager.startTask({
       goal: "single confirm",
       executionMode: "background",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
-      observe: async () => makeSimpleObservation(),
+      observe: async () => ({
+        ...makeSimpleObservation(),
+        ocrText: typedSingle,
+      }),
       plan: async () => {
         stepCalls += 1;
         if (stepCalls === 1) {
@@ -225,7 +229,10 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
         }
         return { action: "done", summary: "confirmed" };
       },
-      execute: async () => ({ success: true }),
+      execute: async (act) => {
+        typedSingle = act.text || "";
+        return { success: true };
+      },
       onUpdate: (u) => {
         if (u.status === "confirm_required") {
           assert.equal(manager.confirmStep(true), true);
@@ -241,13 +248,17 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
     let sA = 0;
     let sB = 0;
 
-    const makeConfirmTask = (getStep, incStep, goal) =>
-      manager.startTask({
+    const makeConfirmTask = (getStep, incStep, goal) => {
+      let typedText = "";
+      return manager.startTask({
         goal,
         executionMode: "background",
         agentMode: "active",
         vlmModel: "qwen2.5vl:7b",
-        observe: async () => makeSimpleObservation(),
+        observe: async () => ({
+          ...makeSimpleObservation(),
+          ocrText: typedText,
+        }),
         plan: async () => {
           incStep();
           if (getStep() === 1) {
@@ -255,7 +266,10 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
           }
           return { action: "done", summary: goal };
         },
-        execute: async () => ({ success: true }),
+        execute: async (act) => {
+          typedText = act.text || "";
+          return { success: true };
+        },
         onUpdate: (u) => {
           if (u.status === "confirm_required") {
             pendingRuns.push({ runId: u.runId, step: u.step });
@@ -265,6 +279,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
           }
         },
       });
+    };
 
     const pA = makeConfirmTask(
       () => sA,
@@ -294,7 +309,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     // 3. Cloud consent routing without runId when single task is pending
     const pCloud = manager.startTask({
-      goal: "cloud consent single",
+      goal: "check cloud consent single",
       executionMode: "background",
       agentMode: "active",
       vlmEndpoint: "http://127.0.0.1:11434",
@@ -332,18 +347,20 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
       clearTaskSessions();
       const loop = new SkydiveAgentLoop();
       let observedInExecute = null;
+      let savedDone = false;
       const result = await loop.run({
         goal: "background run without mouse override",
         executionMode: "background",
         agentMode: "active",
         vlmModel: "qwen2.5vl:7b",
-        observe: async () => makeSimpleObservation(),
+        observe: async () => makeSimpleObservation(savedDone ? "Saved Document" : "Test Window"),
         plan: async ({ history }) =>
           history.length === 0
             ? { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left" }
             : { action: "done", summary: "bg completed" },
         execute: async (_act, _sig, obs) => {
           observedInExecute = obs;
+          savedDone = true;
           return { success: true };
         },
         onUpdate: (u) => {

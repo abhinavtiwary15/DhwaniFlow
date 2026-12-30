@@ -22,7 +22,13 @@ const { saveTaskSession } = require("./task-store");
 const { executeAction } = require("../commands/executor");
 const { commandHandler } = require("../commands/handler");
 
-const MUTATING_ACTIONS = new Set(["click", "type", "launch_app", "hotkey"]);
+const MUTATING_ACTIONS = new Set(["click", "type", "launch_app", "hotkey", "scroll"]);
+const READ_ONLY_GOAL_RE =
+  /^\s*(read|check|observe|inspect|view|list|find|verify|look|what|where|is|are|does|count|show)\b/i;
+
+function isReadOnlyGoal(goal) {
+  return READ_ONLY_GOAL_RE.test(String(goal || ""));
+}
 const DEFAULT_CONFIRM_TIMEOUT_MS = 60000;
 const DEFAULT_CLOUD_CONSENT_TIMEOUT_MS = 60000;
 
@@ -248,8 +254,71 @@ function haveElementsChanged(beforeObs, afterObs) {
     if ((beforeEls[i]?.name || "") !== (afterEls[i]?.name || "")) return true;
     if ((beforeEls[i]?.value || "") !== (afterEls[i]?.value || "")) return true;
     if ((beforeEls[i]?.text || "") !== (afterEls[i]?.text || "")) return true;
+    if ((beforeEls[i]?.state || "") !== (afterEls[i]?.state || "")) return true;
+    if (Boolean(beforeEls[i]?.focused) !== Boolean(afterEls[i]?.focused)) return true;
+    if (Boolean(beforeEls[i]?.selected) !== Boolean(afterEls[i]?.selected)) return true;
+    if (Boolean(beforeEls[i]?.checked) !== Boolean(afterEls[i]?.checked)) return true;
+    if (Boolean(beforeEls[i]?.expanded) !== Boolean(afterEls[i]?.expanded)) return true;
   }
   return false;
+}
+
+function hasTypedTextEvidence(action, before, after, execResult) {
+  const typed = String(action?.text || "").trim().toLowerCase();
+  const snippet = typed.length > 24 ? typed.slice(0, 24) : typed;
+  const afterOcr = String(after?.ocrText || "").toLowerCase();
+  if (snippet && afterOcr.includes(snippet)) {
+    return true;
+  }
+  const readback = String(after?.readbackText || execResult?.readbackText || "").toLowerCase();
+  if (snippet && readback.includes(snippet)) {
+    return true;
+  }
+  const beforeEls = Array.isArray(before?.elements) ? before.elements : [];
+  const afterEls = Array.isArray(after?.elements) ? after.elements : [];
+  for (let i = 0; i < afterEls.length; i++) {
+    const afterEl = afterEls[i];
+    if (!afterEl) continue;
+    const val = String(afterEl.value ?? "").toLowerCase();
+    const txt = String(afterEl.text ?? "").toLowerCase();
+    if (snippet && (val.includes(snippet) || txt.includes(snippet))) {
+      return true;
+    }
+    const beforeEl =
+      beforeEls.find((b) => b && afterEl.id !== undefined && b.id === afterEl.id) ||
+      beforeEls[i];
+    if (beforeEl) {
+      if (String(beforeEl.value ?? "") !== String(afterEl.value ?? "")) return true;
+      if (String(beforeEl.text ?? "") !== String(afterEl.text ?? "")) return true;
+    }
+  }
+  return false;
+}
+
+function buildObservationTextHaystack(obs) {
+  const els = Array.isArray(obs?.elements) ? obs.elements : [];
+  return [
+    obs?.windowTitle || "",
+    obs?.ocrText || "",
+    ...els.map((e) => `${e?.name || ""} ${e?.value || ""} ${e?.text || ""} ${e?.state || ""}`),
+  ]
+    .join(" ")
+    .toLowerCase();
+}
+
+function hasExpectedEffectEvidence(expectedEffect, before, after, elementsChanged, titleChanged) {
+  const expectedLower = String(expectedEffect || "").trim().toLowerCase();
+  if (!expectedLower) return false;
+  const afterHaystack = buildObservationTextHaystack(after);
+  const beforeHaystack = buildObservationTextHaystack(before);
+  if (afterHaystack.includes(expectedLower)) {
+    return elementsChanged || titleChanged || !beforeHaystack.includes(expectedLower);
+  }
+  const keywords = expectedLower
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !["that", "this", "with", "from", "into", "window", "dialog", "button"].includes(w));
+  if (!keywords.length) return false;
+  return keywords.some((kw) => afterHaystack.includes(kw) && !beforeHaystack.includes(kw));
 }
 
 function hasUsableObservationContext(obs) {
@@ -262,7 +331,21 @@ function hasUsableObservationContext(obs) {
   return false;
 }
 
-function verifyPostActionEffect({ action, execResult, beforeObs, afterObs, readbackError, verifyAfterAction }) {
+function verifyPostActionEffect({
+  action,
+  execResult,
+  beforeObservation,
+  afterObservation,
+  beforeObs,
+  afterObs,
+  readbackError,
+  expectedTargetHwnd,
+  expectedProcessName,
+  verifyAfterAction,
+}) {
+  const before = beforeObservation ?? beforeObs;
+  const after = afterObservation ?? afterObs;
+
   if (!execResult?.success) {
     return {
       verificationStatus: "no_effect",
@@ -298,56 +381,78 @@ function verifyPostActionEffect({ action, execResult, beforeObs, afterObs, readb
     };
   }
 
-  if (!hasUsableObservationContext(afterObs)) {
+  if (!hasUsableObservationContext(after)) {
     return {
       verificationStatus: "unknown",
       verificationReason: "Post-action observation returned no usable context",
     };
   }
 
+  const boundHwnd = expectedTargetHwnd ?? before?.hwnd ?? null;
   if (
-    action.expectedProcessName &&
-    afterObs.processName &&
-    afterObs.processName.toLowerCase() !== String(action.expectedProcessName).toLowerCase()
+    action?.action !== "launch_app" &&
+    boundHwnd !== null &&
+    boundHwnd !== undefined &&
+    String(boundHwnd).trim() !== "" &&
+    after?.hwnd !== null &&
+    after?.hwnd !== undefined &&
+    String(after.hwnd).trim() !== "" &&
+    !hwndEquals(boundHwnd, after.hwnd)
   ) {
     return {
       verificationStatus: "wrong_window",
-      verificationReason: `Expected process "${action.expectedProcessName}", observed "${afterObs.processName}"`,
+      verificationReason: `Target window hwnd changed from "${boundHwnd}" to "${after.hwnd}"`,
     };
   }
 
-  const beforeTitle = beforeObs?.windowTitle || "";
-  const afterTitle = afterObs?.windowTitle || "";
-  const beforeProc = (beforeObs?.processName || "").toLowerCase();
-  const afterProc = (afterObs?.processName || "").toLowerCase();
-  const ocrChanged = (beforeObs?.ocrText || "") !== (afterObs?.ocrText || "");
-  const elementsChanged = haveElementsChanged(beforeObs, afterObs);
-  const windowChanged = beforeTitle !== afterTitle || beforeProc !== afterProc;
+  const targetExpectedProc = String(expectedProcessName || action?.expectedProcessName || "")
+    .trim()
+    .toLowerCase();
+  const afterProc = String(after?.processName || "").trim().toLowerCase();
+  if (targetExpectedProc && afterProc !== targetExpectedProc) {
+    return {
+      verificationStatus: "wrong_window",
+      verificationReason: `Expected process "${targetExpectedProc}", observed "${after?.processName || "unknown"}"`,
+    };
+  }
+
+  const beforeTitle = String(before?.windowTitle || "");
+  const afterTitle = String(after?.windowTitle || "");
+  const beforeProc = String(before?.processName || "").trim().toLowerCase();
+  const ocrChanged = String(before?.ocrText || "") !== String(after?.ocrText || "");
+  const elementsChanged = haveElementsChanged(before, after);
+  const titleChanged = beforeTitle !== afterTitle;
+  const windowChanged = titleChanged || beforeProc !== afterProc;
 
   switch (action.action) {
     case "launch_app": {
-      const targetApp = String(action.appName || "").trim().toLowerCase();
+      const targetApp = String(action.expectedProcessName || action.appName || "")
+        .trim()
+        .toLowerCase();
+      const targetTitle = String(action.expectedWindowTitle || "").trim().toLowerCase();
       if (targetApp) {
         const procMatches = afterProc.includes(targetApp);
-        const titleMatches = afterTitle.toLowerCase().includes(targetApp);
+        const titleMatches =
+          afterTitle.toLowerCase().includes(targetApp) ||
+          (Boolean(targetTitle) && afterTitle.toLowerCase().includes(targetTitle));
         if (procMatches || titleMatches) {
           return {
             verificationStatus: "verified",
-            verificationReason: `Target app "${action.appName}" matched observed window/process`,
+            verificationReason: `Target app "${action.appName || targetApp}" matched observed window/process`,
           };
         }
         if (windowChanged) {
           return {
             verificationStatus: "wrong_window",
-            verificationReason: `Expected app "${action.appName}", observed "${afterObs.windowTitle || afterObs.processName}"`,
+            verificationReason: `Expected app "${action.appName || targetApp}", observed "${afterTitle || after?.processName || "unknown"}"`,
           };
         }
         return {
           verificationStatus: "no_effect",
-          verificationReason: `Target app "${action.appName}" did not appear after launch`,
+          verificationReason: `Target app "${action.appName || targetApp}" did not appear after launch`,
         };
       }
-      if (windowChanged || ocrChanged || elementsChanged) {
+      if (windowChanged || elementsChanged) {
         return {
           verificationStatus: "verified",
           verificationReason: "Window or screen state changed after launch_app",
@@ -363,34 +468,70 @@ function verifyPostActionEffect({ action, execResult, beforeObs, afterObs, readb
       if (beforeProc && afterProc && beforeProc !== afterProc) {
         return {
           verificationStatus: "wrong_window",
-          verificationReason: `Focus changed from "${beforeObs.processName}" to "${afterObs.processName}" during type`,
+          verificationReason: `Focus changed from "${before?.processName}" to "${after?.processName}" during type`,
         };
       }
-      const titleChangedSameProcess = beforeTitle !== afterTitle && beforeProc === afterProc;
-      if (ocrChanged || elementsChanged || titleChangedSameProcess) {
+      if (hasTypedTextEvidence(action, before, after, execResult)) {
         return {
           verificationStatus: "verified",
-          verificationReason: "Observed text, element, or target window update after type",
+          verificationReason: "Observed typed text in OCR, input element value/text, or readback",
         };
       }
       return {
         verificationStatus: "no_effect",
-        verificationReason: "No text, element, or target window delta observed after type",
+        verificationReason: "No target text, input element value/text, or readback evidence observed after type",
       };
     }
 
-    case "click":
-    case "hotkey":
-    default: {
-      if (windowChanged || ocrChanged || elementsChanged) {
+    case "click": {
+      if (beforeProc && afterProc && beforeProc !== afterProc) {
+        return {
+          verificationStatus: "wrong_window",
+          verificationReason: `Focus changed from "${before?.processName}" to "${after?.processName}" during click`,
+        };
+      }
+      if (action.expectedEffect) {
+        if (hasExpectedEffectEvidence(action.expectedEffect, before, after, elementsChanged, titleChanged)) {
+          return {
+            verificationStatus: "verified",
+            verificationReason: `Observed expectedEffect "${action.expectedEffect}" on target`,
+          };
+        }
+        return {
+          verificationStatus: "no_effect",
+          verificationReason: `Expected effect "${action.expectedEffect}" was not observed after click`,
+        };
+      }
+      if (elementsChanged || titleChanged) {
         return {
           verificationStatus: "verified",
-          verificationReason: `Observed target window, element, or OCR change after ${action.action}`,
+          verificationReason: "Observed target element or windowTitle change after click",
         };
       }
       return {
         verificationStatus: "no_effect",
-        verificationReason: "Screen state did not change after action",
+        verificationReason: "No target element or windowTitle change observed after click",
+      };
+    }
+
+    case "hotkey":
+    case "scroll":
+    default: {
+      if (beforeProc && afterProc && beforeProc !== afterProc) {
+        return {
+          verificationStatus: "wrong_window",
+          verificationReason: `Focus changed from "${before?.processName}" to "${after?.processName}" during ${action.action}`,
+        };
+      }
+      if (elementsChanged || titleChanged || ocrChanged) {
+        return {
+          verificationStatus: "verified",
+          verificationReason: `Observed elements, windowTitle, or OCR delta on target after ${action.action}`,
+        };
+      }
+      return {
+        verificationStatus: "no_effect",
+        verificationReason: `No target elements, windowTitle, or OCR change observed after ${action.action}`,
       };
     }
   }
@@ -659,6 +800,7 @@ class SkydiveAgentLoop {
     screenshotBudget = 8,
     selectiveVision = false,
     verifyAfterAction = true,
+    requireMutationEvidence = true,
     maxRecoveryAttempts = 2,
     confirmTimeoutMs = DEFAULT_CONFIRM_TIMEOUT_MS,
     onUpdate,
@@ -695,6 +837,9 @@ class SkydiveAgentLoop {
     let consecutiveNoEffect = 0;
     let currentStepVerified = false;
     let prematureDoneRejected = false;
+    let missingCompletionEvidenceRejected = false;
+    let verifiedMutationCount = 0;
+    let hasVerifiedAction = false;
     let boundTarget =
       mode === "background" && targetWindow?.hwnd
         ? {
@@ -1005,17 +1150,142 @@ class SkydiveAgentLoop {
         const cancelledAfterFastExec = await abortIfCancelled();
         if (cancelledAfterFastExec) return cancelledAfterFastExec;
         if (fastRes?.success) {
+          const isFastMutating = MUTATING_ACTIONS.has(fastAction?.action);
+          let fastPostObs = null;
+          let fastReadbackError = null;
+          if (
+            !controller.signal.aborted &&
+            typeof observe === "function" &&
+            (isFastMutating ? verifyAfterAction !== false : true)
+          ) {
+            try {
+              fastPostObs = await callObserve({
+                includeScreenshot: false,
+                selectiveVision: true,
+                forceVision: false,
+                screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
+              });
+            } catch (err) {
+              fastPostObs = null;
+              fastReadbackError =
+                err instanceof Error ? err : new Error(String(err || "Readback failed"));
+            }
+            const cancelledAfterFastObs = await abortIfCancelled();
+            if (cancelledAfterFastObs) return cancelledAfterFastObs;
+          }
+
+          let { verificationStatus, verificationReason } = verifyPostActionEffect({
+            action: fastAction,
+            beforeObservation: fastObservation,
+            afterObservation: fastPostObs,
+            execResult: fastRes,
+            readbackError: fastReadbackError,
+            expectedTargetHwnd: fastObservation?.hwnd ?? boundTarget?.hwnd ?? null,
+            expectedProcessName: fastAction?.expectedProcessName || "",
+            verifyAfterAction,
+          });
+
+          if (isFastMutating && verificationStatus === "unknown" && typeof observe === "function") {
+            emit({
+              status: "read_only_reconcile",
+              step: fastStep,
+              action: fastAction,
+              message:
+                "Fast-path action outcome is unknown; performing read-only reconciliation check...",
+            });
+            let reconcileFastObs = null;
+            let reconcileFastErr = null;
+            try {
+              reconcileFastObs = await callObserve({
+                includeScreenshot: false,
+                selectiveVision: true,
+                forceVision: false,
+                screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
+              });
+            } catch (err) {
+              reconcileFastErr =
+                err instanceof Error ? err : new Error(String(err || "Reconcile readback failed"));
+            }
+            const cancelledAfterFastReconcile = await abortIfCancelled();
+            if (cancelledAfterFastReconcile) return cancelledAfterFastReconcile;
+
+            if (!reconcileFastErr && hasUsableObservationContext(reconcileFastObs)) {
+              fastPostObs = reconcileFastObs;
+              ({ verificationStatus, verificationReason } = verifyPostActionEffect({
+                action: fastAction,
+                beforeObservation: fastObservation,
+                afterObservation: fastPostObs,
+                execResult: fastRes,
+                readbackError: null,
+                expectedTargetHwnd: fastObservation?.hwnd ?? boundTarget?.hwnd ?? null,
+                expectedProcessName: fastAction?.expectedProcessName || "",
+                verifyAfterAction,
+              }));
+            }
+          }
+
+          if (verificationStatus !== "verified") {
+            const failReason =
+              verificationStatus === "unknown" ? "unknown_outcome" : verificationStatus;
+            if (currentStep) {
+              taskPlan = failStep(taskPlan, currentStep.id, verificationReason);
+            }
+            await persistSession("failed", {
+              reason: failReason,
+              error: verificationReason,
+              verificationStatus,
+              verificationReason,
+              fastPath: true,
+            });
+            emit({
+              status: "failed",
+              step: fastStep,
+              reason: failReason,
+              error: verificationReason,
+              verificationStatus,
+              verificationReason,
+            });
+            return {
+              status: "failed",
+              runId,
+              executionMode: mode,
+              fastPath: true,
+              reason: failReason,
+              error: verificationReason,
+              verificationStatus,
+              verificationReason,
+              steps: 1,
+              plan: taskPlan,
+            };
+          }
+
+          if (isFastMutating) {
+            verifiedMutationCount += 1;
+          }
+          hasVerifiedAction = true;
           if (currentStep) {
             taskPlan = completeStep(taskPlan, currentStep.id, fastMatch.commandId);
           }
-          await persistSession("done", { summary: fastMatch.commandId, fastPath: true });
-          emit({ status: "done", summary: `Executed local command: ${fastMatch.commandId}` });
+          await persistSession("done", {
+            summary: fastMatch.commandId,
+            fastPath: true,
+            verificationStatus,
+            verificationReason,
+          });
+          emit({
+            status: "done",
+            summary: `Executed local command: ${fastMatch.commandId}`,
+            verificationStatus,
+            verificationReason,
+          });
           return {
             status: "done",
             runId,
             executionMode: mode,
             fastPath: true,
             summary: fastMatch.commandId,
+            verificationStatus,
+            verificationReason,
             steps: 1,
             plan: taskPlan,
           };
@@ -1357,11 +1627,42 @@ class SkydiveAgentLoop {
             await persistSession("recovering", { recoveryReason: "incomplete_plan" });
             continue;
           }
+          const needsMutationEvidence = requireMutationEvidence !== false && !isReadOnlyGoal(goal);
+          if (needsMutationEvidence && verifiedMutationCount === 0) {
+            missingCompletionEvidenceRejected = true;
+            const missingMsg = "Cannot complete task without verified execution evidence on the target.";
+            history.push({
+              step,
+              action: "done",
+              dispatched: false,
+              verificationStatus: "no_effect",
+              verificationReason: missingMsg,
+              summary: missingMsg,
+            });
+            emit({
+              status: "recovering",
+              step,
+              recoveryReason: "missing_completion_evidence",
+              message: missingMsg,
+            });
+            await persistSession("recovering", { recoveryReason: "missing_completion_evidence" });
+            continue;
+          }
           if (currentStep) {
             taskPlan = completeStep(taskPlan, currentStep.id, action.summary);
           }
-          await persistSession("done", { summary: action.summary });
-          emit({ status: "done", step, summary: action.summary });
+          await persistSession("done", {
+            summary: action.summary,
+            verifiedMutationCount,
+            hasVerifiedAction,
+          });
+          emit({
+            status: "done",
+            step,
+            summary: action.summary,
+            verifiedMutationCount,
+            hasVerifiedAction,
+          });
           return {
             status: "done",
             runId,
@@ -1370,6 +1671,8 @@ class SkydiveAgentLoop {
             steps: history.length,
             plan: taskPlan,
             screenshotBudgetUsed,
+            verifiedMutationCount,
+            hasVerifiedAction,
           };
         }
         if (action.action === "fail") {
@@ -1522,9 +1825,11 @@ class SkydiveAgentLoop {
         let { verificationStatus, verificationReason } = verifyPostActionEffect({
           action,
           execResult,
-          beforeObs: activeObservation,
-          afterObs: postObs,
+          beforeObservation: activeObservation,
+          afterObservation: postObs,
           readbackError,
+          expectedTargetHwnd: activeObservation?.hwnd ?? boundTarget?.hwnd ?? null,
+          expectedProcessName: action?.expectedProcessName || "",
           verifyAfterAction,
         });
 
@@ -1556,9 +1861,11 @@ class SkydiveAgentLoop {
             ({ verificationStatus, verificationReason } = verifyPostActionEffect({
               action,
               execResult,
-              beforeObs: activeObservation,
-              afterObs: postObs,
+              beforeObservation: activeObservation,
+              afterObservation: postObs,
               readbackError: null,
+              expectedTargetHwnd: activeObservation?.hwnd ?? boundTarget?.hwnd ?? null,
+              expectedProcessName: action?.expectedProcessName || "",
               verifyAfterAction,
             }));
           }
@@ -1657,6 +1964,10 @@ class SkydiveAgentLoop {
         } else {
           consecutiveNoEffect = 0;
           currentStepVerified = true;
+          hasVerifiedAction = true;
+          if (isMutating && dispatched) {
+            verifiedMutationCount += 1;
+          }
           const shouldAdvanceSubgoal =
             taskPlan.length > 1
               ? action.stepCompleted === true || action.action === "launch_app"
@@ -1685,7 +1996,11 @@ class SkydiveAgentLoop {
         }
       }
 
-      const endReason = prematureDoneRejected ? "incomplete_plan" : "max_steps_reached";
+      const endReason = missingCompletionEvidenceRejected
+        ? "missing_completion_evidence"
+        : prematureDoneRejected
+          ? "incomplete_plan"
+          : "max_steps_reached";
       if (currentStep) {
         taskPlan = failStep(taskPlan, currentStep.id, endReason);
       }
@@ -1718,4 +2033,5 @@ class SkydiveAgentLoop {
 module.exports = {
   SkydiveAgentLoop,
   executeAgentAction,
+  verifyPostActionEffect,
 };

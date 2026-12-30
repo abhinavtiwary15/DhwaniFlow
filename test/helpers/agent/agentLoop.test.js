@@ -3,7 +3,7 @@ require("node:test").after(() => ipcFixture.restore());
 
 const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
-const { SkydiveAgentLoop, executeAgentAction } = require("../../../src/helpers/agent/agent-loop");
+const { SkydiveAgentLoop, executeAgentAction, verifyPostActionEffect } = require("../../../src/helpers/agent/agent-loop");
 const { validateAndResolveAction } = require("../../../src/helpers/agent/action-schema");
 const { commandHandler } = require("../../../src/helpers/commands/handler");
 const { getTaskSession, clearTaskSessions } = require("../../../src/helpers/agent/task-store");
@@ -138,8 +138,8 @@ describe("SkydiveAgentLoop", () => {
       goal: "open notepad",
       agentMode: "active",
       observe: async () => ({
-        windowTitle: "Desktop",
-        processName: "explorer",
+        windowTitle: executedCmd ? "Untitled - Notepad" : "Desktop",
+        processName: executedCmd ? "notepad" : "explorer",
         sensitiveContext: false,
         elements: [],
         screenshotBase64: "",
@@ -204,7 +204,7 @@ describe("SkydiveAgentLoop", () => {
     let activeRunId = null;
 
     const runPromise = loop.run({
-      goal: "type secret",
+      goal: "check editor status",
       agentMode: "active",
       observe: async () => ({
         windowTitle: "Editor",
@@ -231,6 +231,7 @@ describe("SkydiveAgentLoop", () => {
     // evaluateActionSafety returns "confirm" for "type" in active mode.
     let stepCalls = 0;
     let confirmTokenSeen = null;
+    let typedDone = false;
     const run2 = loop.run({
       goal: "type hello",
       agentMode: "active",
@@ -239,6 +240,7 @@ describe("SkydiveAgentLoop", () => {
         processName: "notepad",
         sensitiveContext: false,
         elements: [],
+        ocrText: typedDone ? "hello" : "",
         screenshotBase64: "",
         screenWidth: 1280,
         screenHeight: 720,
@@ -250,7 +252,10 @@ describe("SkydiveAgentLoop", () => {
         }
         return { action: "done", summary: "Typed" };
       },
-      execute: async () => ({ success: true }),
+      execute: async () => {
+        typedDone = true;
+        return { success: true };
+      },
       onUpdate: (u) => {
         if (u.status === "confirm_required") {
           confirmTokenSeen = { runId: u.runId, step: u.step };
@@ -301,7 +306,7 @@ describe("SkydiveAgentLoop", () => {
     let planCallArgs = null;
 
     const result = await loop.run({
-      goal: "click the submit button",
+      goal: "check the submit button",
       agentMode: "active",
       vlmEndpoint: "http://127.0.0.1:11434",
       vlmModel: "qwen2.5vl:7b",
@@ -346,7 +351,7 @@ describe("SkydiveAgentLoop", () => {
     let planCalled = false;
 
     const result = await loop.run({
-      goal: "click the submit button",
+      goal: "check the submit button",
       agentMode: "active",
       vlmEndpoint: "http://127.0.0.1:11434",
       vlmModel: "qwen2.5vl:7b",
@@ -529,6 +534,7 @@ describe("SkydiveAgentLoop", () => {
     const loop = new SkydiveAgentLoop();
     const observeOptsSeen = [];
     let stepCalls = 0;
+    let clicked = false;
 
     const result = await loop.run({
       goal: "click button and finish",
@@ -539,7 +545,7 @@ describe("SkydiveAgentLoop", () => {
         observeOptsSeen.push(opts);
         const isPostVerify = opts?.includeScreenshot === false;
         return {
-          windowTitle: "Win-1",
+          windowTitle: clicked ? "Win-2" : "Win-1",
           processName: "notepad",
           sensitiveContext: false,
           elements: [{ id: 1, type: "Button", name: "Ok", cx: 10, cy: 20 }],
@@ -556,7 +562,10 @@ describe("SkydiveAgentLoop", () => {
         }
         return { action: "done", summary: "Done" };
       },
-      execute: async () => ({ success: true }),
+      execute: async () => {
+        clicked = true;
+        return { success: true };
+      },
       onUpdate: (u) => {
         if (u.status === "confirm_required") {
           loop.confirmStep(true, { runId: u.runId, step: u.step });
@@ -578,6 +587,7 @@ describe("SkydiveAgentLoop", () => {
     const observeOpts = [];
     const updates = [];
     let stepCalls = 0;
+    let execCount = 0;
     let secondPlanHistory = null;
 
     const result = await loop.run({
@@ -587,7 +597,7 @@ describe("SkydiveAgentLoop", () => {
       observe: async (opts) => {
         observeOpts.push(opts);
         return {
-          windowTitle: "Static Window",
+          windowTitle: execCount >= 2 ? "Submitted Window" : "Static Window",
           processName: "notepad",
           sensitiveContext: false,
           elements: [{ id: 1, type: "Button", name: "Submit", cx: 50, cy: 60 }],
@@ -602,10 +612,16 @@ describe("SkydiveAgentLoop", () => {
         if (stepCalls === 1) {
           return { action: "click", elementId: 1, targetName: "Submit", x: 50, y: 60, button: "left" };
         }
-        secondPlanHistory = history.slice();
+        if (stepCalls === 2) {
+          secondPlanHistory = history.slice();
+          return { action: "click", elementId: 1, targetName: "Submit", x: 50, y: 60, button: "left" };
+        }
         return { action: "done", summary: "Recovered" };
       },
-      execute: async () => ({ success: true }),
+      execute: async () => {
+        execCount += 1;
+        return { success: true };
+      },
       onUpdate: (u) => {
         updates.push(u);
         if (u.status === "confirm_required") {
@@ -772,8 +788,8 @@ describe("SkydiveAgentLoop", () => {
       executionMode: "background",
       agentMode: "active",
       observe: async () => ({
-        windowTitle: "Desktop",
-        processName: "explorer",
+        windowTitle: bgExecuted > 0 ? "Untitled - Notepad" : "Desktop",
+        processName: bgExecuted > 0 ? "notepad" : "explorer",
         sensitiveContext: false,
         elements: [],
         screenshotBase64: "",
@@ -953,6 +969,7 @@ describe("SkydiveAgentLoop", () => {
       goal: "click submit",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
+      requireMutationEvidence: false,
       observe: async () => {
         obsCalls2 += 1;
         if (obsCalls2 <= 2 || obsCalls2 === 5) {
@@ -1313,5 +1330,277 @@ describe("SkydiveAgentLoop", () => {
     assert.equal(sawIconConfirm, true);
     assert.equal(iconRes.status, "cancelled");
     assert.equal(iconDispatched, 0);
+  });
+
+  test("Stage 3: rejects immediate done on single-step mutating task but allows read-only goal", async () => {
+    const loop = new SkydiveAgentLoop();
+    const updates = [];
+    const seenHistories = [];
+
+    const mutatingRes = await loop.run({
+      goal: "click the save button",
+      agentMode: "active",
+      maxSteps: 2,
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        hwnd: "100",
+        windowTitle: "Editor",
+        processName: "notepad",
+        sensitiveContext: false,
+        elements: [{ id: 1, type: "Button", name: "Save", cx: 20, cy: 20 }],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async ({ history }) => {
+        seenHistories.push(history.slice());
+        return { action: "done", summary: "Claimed done without acting" };
+      },
+      onUpdate: (u) => updates.push(u),
+    });
+
+    assert.equal(mutatingRes.status, "failed");
+    assert.equal(mutatingRes.reason, "missing_completion_evidence");
+    assert.ok(
+      updates.some(
+        (u) => u.status === "recovering" && u.recoveryReason === "missing_completion_evidence"
+      )
+    );
+    assert.ok(
+      seenHistories[1]?.some((h) =>
+        h.summary.includes("Cannot complete task without verified execution evidence on the target.")
+      )
+    );
+
+    const readOnlyRes = await loop.run({
+      goal: "check the save button status",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        hwnd: "100",
+        windowTitle: "Editor",
+        processName: "notepad",
+        sensitiveContext: false,
+        elements: [{ id: 1, type: "Button", name: "Save", cx: 20, cy: 20 }],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async () => ({ action: "done", summary: "Save button is visible" }),
+    });
+    assert.equal(readOnlyRes.status, "done");
+  });
+
+  test("Stage 3: fast-path shortcuts verify post-action state instead of blindly returning done on dispatch", async () => {
+    // 1. open_app fast-path where window never switches to notepad -> failed (wrong_window)
+    const openFailLoop = new SkydiveAgentLoop({
+      executeCommand: async () => ({ success: true }),
+    });
+    const openFailRes = await openFailLoop.run({
+      goal: "open notepad",
+      agentMode: "active",
+      observe: async () => ({
+        hwnd: "10",
+        windowTitle: "Desktop",
+        processName: "explorer",
+        sensitiveContext: false,
+        elements: [],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          openFailLoop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+    assert.notEqual(openFailRes.status, "done");
+    assert.equal(openFailRes.status, "failed");
+    assert.equal(openFailRes.verificationStatus, "no_effect");
+
+    // 2. type_text fast-path where typed text never appears -> failed (no_effect)
+    const typeFailLoop = new SkydiveAgentLoop({
+      executeCommand: async () => ({ success: true }),
+    });
+    const typeFailRes = await typeFailLoop.run({
+      goal: "type: hello world",
+      agentMode: "active",
+      observe: async () => ({
+        hwnd: "20",
+        windowTitle: "Editor",
+        processName: "notepad",
+        sensitiveContext: false,
+        elements: [],
+        ocrText: "",
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          typeFailLoop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+    assert.notEqual(typeFailRes.status, "done");
+    assert.equal(typeFailRes.status, "failed");
+    assert.equal(typeFailRes.verificationStatus, "no_effect");
+
+    // 3. type_text fast-path where typed text appears in OCR -> done
+    let typeDispatched = false;
+    const typeOkLoop = new SkydiveAgentLoop({
+      executeCommand: async () => {
+        typeDispatched = true;
+        return { success: true };
+      },
+    });
+    const typeOkRes = await typeOkLoop.run({
+      goal: "type: hello world",
+      agentMode: "active",
+      observe: async () => ({
+        hwnd: "20",
+        windowTitle: "Editor",
+        processName: "notepad",
+        sensitiveContext: false,
+        elements: [],
+        ocrText: typeDispatched ? "hello world" : "",
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          typeOkLoop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+    assert.equal(typeOkRes.status, "done");
+    assert.equal(typeOkRes.verificationStatus, "verified");
+
+    // 4. open_app fast-path where post-action readback throws -> unknown_outcome (not done)
+    let openObsCalls = 0;
+    const openUnknownLoop = new SkydiveAgentLoop({
+      executeCommand: async () => ({ success: true }),
+    });
+    const openUnknownRes = await openUnknownLoop.run({
+      goal: "open notepad",
+      agentMode: "active",
+      observe: async () => {
+        openObsCalls += 1;
+        if (openObsCalls <= 2) {
+          return {
+            hwnd: "10",
+            windowTitle: "Desktop",
+            processName: "explorer",
+            sensitiveContext: false,
+            elements: [],
+            screenshotBase64: "",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        }
+        throw new Error("Readback unavailable");
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          openUnknownLoop.confirmStep(true, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+    assert.notEqual(openUnknownRes.status, "done");
+    assert.equal(openUnknownRes.status, "failed");
+    assert.equal(openUnknownRes.verificationStatus, "unknown");
+  });
+
+  test("Stage 3: verifyPostActionEffect rejects unrelated OCR jitter, hwnd drift, and missing typed text", () => {
+    const baseObs = {
+      hwnd: "100",
+      windowTitle: "Editor",
+      processName: "notepad",
+      ocrText: "Line 1",
+      elements: [{ id: 1, type: "Button", name: "Save", value: "" }],
+    };
+
+    // Unrelated OCR change on click without expectedEffect -> no_effect
+    const clickOcrJitter = verifyPostActionEffect({
+      action: { action: "click", elementId: 1 },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs, ocrText: "Line 1\n12:01 PM" },
+      execResult: { success: true },
+    });
+    assert.equal(clickOcrJitter.verificationStatus, "no_effect");
+
+    // Click with expectedEffect matching vs missing
+    const clickExpectedMissing = verifyPostActionEffect({
+      action: { action: "click", elementId: 1, expectedEffect: "Save As dialog" },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs, windowTitle: "Unrelated Popup" },
+      execResult: { success: true },
+    });
+    assert.equal(clickExpectedMissing.verificationStatus, "no_effect");
+
+    const clickExpectedMatched = verifyPostActionEffect({
+      action: { action: "click", elementId: 1, expectedEffect: "Save As dialog" },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs, windowTitle: "Save As dialog" },
+      execResult: { success: true },
+    });
+    assert.equal(clickExpectedMatched.verificationStatus, "verified");
+
+    // hwnd changed on click -> wrong_window
+    const clickWrongHwnd = verifyPostActionEffect({
+      action: { action: "click", elementId: 1 },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs, hwnd: "999", windowTitle: "Other" },
+      execResult: { success: true },
+      expectedTargetHwnd: "100",
+    });
+    assert.equal(clickWrongHwnd.verificationStatus, "wrong_window");
+
+    // expectedProcessName mismatch -> wrong_window
+    const wrongProc = verifyPostActionEffect({
+      action: { action: "click", elementId: 1, expectedProcessName: "chrome" },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs, windowTitle: "Changed" },
+      execResult: { success: true },
+      expectedProcessName: "chrome",
+    });
+    assert.equal(wrongProc.verificationStatus, "wrong_window");
+
+    // type with unrelated title/OCR change -> no_effect
+    const typeUnrelated = verifyPostActionEffect({
+      action: { action: "type", text: "secret-note" },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs, windowTitle: "Editor *", ocrText: "12:02 PM" },
+      execResult: { success: true },
+    });
+    assert.equal(typeUnrelated.verificationStatus, "no_effect");
+
+    // type with readbackText -> verified
+    const typeReadback = verifyPostActionEffect({
+      action: { action: "type", text: "secret-note" },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs, readbackText: "secret-note" },
+      execResult: { success: true },
+    });
+    assert.equal(typeReadback.verificationStatus, "verified");
+
+    // scroll with OCR delta -> verified; without delta -> no_effect
+    const scrollNoDelta = verifyPostActionEffect({
+      action: { action: "scroll", direction: "down", amount: 3 },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs },
+      execResult: { success: true },
+    });
+    assert.equal(scrollNoDelta.verificationStatus, "no_effect");
+
+    const scrollWithDelta = verifyPostActionEffect({
+      action: { action: "scroll", direction: "down", amount: 3 },
+      beforeObservation: baseObs,
+      afterObservation: { ...baseObs, ocrText: "Line 20" },
+      execResult: { success: true },
+    });
+    assert.equal(scrollWithDelta.verificationStatus, "verified");
   });
 });
