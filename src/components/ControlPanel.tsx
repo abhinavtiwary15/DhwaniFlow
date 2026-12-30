@@ -36,6 +36,8 @@ interface AgentPlanItem {
 }
 
 interface AgentStatusState {
+  actionId?: string;
+  requestId?: string;
   runId?: string;
   goal?: string;
   executionMode?: "foreground" | "background";
@@ -608,6 +610,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                           onClick={() =>
                             void window.electronAPI?.agentConfirmCloudConsent?.(true, {
                               runId: agentStatus.runId,
+                              requestId: agentStatus.requestId,
                             })
                           }
                           className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground"
@@ -619,6 +622,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                           onClick={() =>
                             void window.electronAPI?.agentConfirmCloudConsent?.(false, {
                               runId: agentStatus.runId,
+                              requestId: agentStatus.requestId,
                             })
                           }
                           className="rounded-md bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground"
@@ -655,6 +659,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                             onClick={() =>
                               void window.electronAPI?.agentConfirmStep?.(true, {
                                 runId: agentStatus.runId,
+                                actionId: agentStatus.actionId,
                                 step: agentStatus.step,
                               })
                             }
@@ -667,6 +672,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                             onClick={() =>
                               void window.electronAPI?.agentConfirmStep?.(false, {
                                 runId: agentStatus.runId,
+                                actionId: agentStatus.actionId,
                                 step: agentStatus.step,
                               })
                             }
@@ -764,6 +770,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                                     onClick={() =>
                                       void window.electronAPI?.agentConfirmStep?.(true, {
                                         runId: task.runId,
+                                        actionId: task.actionId,
                                         step: task.step,
                                       })
                                     }
@@ -776,6 +783,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                                     onClick={() =>
                                       void window.electronAPI?.agentConfirmStep?.(false, {
                                         runId: task.runId,
+                                        actionId: task.actionId,
                                         step: task.step,
                                       })
                                     }
@@ -792,6 +800,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                                     onClick={() =>
                                       void window.electronAPI?.agentConfirmCloudConsent?.(true, {
                                         runId: task.runId,
+                                        requestId: task.requestId,
                                       })
                                     }
                                     className="rounded bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground"
@@ -803,6 +812,7 @@ export default function ControlPanel({ initialSettingsSection }: ControlPanelPro
                                     onClick={() =>
                                       void window.electronAPI?.agentConfirmCloudConsent?.(false, {
                                         runId: task.runId,
+                                        requestId: task.requestId,
                                       })
                                     }
                                     className="rounded bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground"
