@@ -246,7 +246,7 @@ describe("screen-observer hybrid perception", () => {
     assert.deepEqual(res.displayBounds, { x: -2560, y: 0, width: 2560, height: 1440 });
   });
 
-  test("capturePrimaryScreen falls back to primary display and sources[0]", async () => {
+  test("capturePrimaryScreen refuses a source from a different display", async () => {
     const primaryDisplay = {
       id: 101,
       size: { width: 1920, height: 1080 },
@@ -263,8 +263,24 @@ describe("screen-observer hybrid perception", () => {
     ];
 
     const res = await capturePrimaryScreen();
-    assert.equal(res.screenshotBase64, Buffer.from("fallback").toString("base64"));
+    assert.equal(res.screenshotBase64, "");
     assert.deepEqual(res.displayBounds, { x: 0, y: 0, width: 1920, height: 1080 });
+  });
+
+  test("captures an exact HWND and never substitutes a different window or display", async () => {
+    const windowBounds = { x: 10, y: 20, width: 200, height: 150 };
+    const makeImage = (text) => ({ toJPEG: () => Buffer.from(text) });
+    ipcFixture.electron.desktopCapturer.getSources = async ({ types }) => {
+      assert.deepEqual(types, ["window"]);
+      return [
+        { id: "window:999:0", thumbnail: makeImage("other") },
+        { id: "window:42:0", thumbnail: makeImage("approved") },
+      ];
+    };
+    const captured = await capturePrimaryScreen({ hwnd: "0x2A", windowBounds });
+    assert.equal(Buffer.from(captured.screenshotBase64, "base64").toString(), "approved");
+    const missing = await capturePrimaryScreen({ hwnd: "0x30", windowBounds });
+    assert.equal(missing.screenshotBase64, "");
   });
 
   test("skips captureScreen when screenshotBudgetRemaining is 0 or includeScreenshot is false", async () => {
@@ -533,6 +549,8 @@ describe("screen-observer hybrid perception", () => {
           windowTitle: "Target App",
           processName: "targetapp",
           hwnd: 4242,
+          windowBounds: { x: -1800, y: 100, width: 800, height: 600 },
+          displayBounds: boundDisplay,
           sensitiveContext: false,
           uiaUnavailable: false,
         };
