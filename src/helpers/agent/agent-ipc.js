@@ -300,6 +300,7 @@ function registerAgentIpc({
     ) {
       throw new Error("Invalid confirmation token");
     }
+    if (!token?.runId || !Number.isInteger(token.step) || !token.actionId) return { ok: false };
     return { ok: taskManager.confirmStep(approved, token) };
   });
 
@@ -315,6 +316,7 @@ function registerAgentIpc({
     ) {
       throw new Error("Invalid confirmation token");
     }
+    if (!token?.runId || !token.requestId) return { ok: false };
     return { ok: taskManager.confirmCloudConsent(approved, token) };
   });
 
