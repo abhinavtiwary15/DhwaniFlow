@@ -169,16 +169,18 @@ test(
     const clients = [];
     t.after(async () => {
       clients.forEach((client) => client.close());
-      if (child?.pid && child.exitCode === null)
+      if (child?.pid && child.exitCode === null) {
         spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
           windowsHide: true,
           stdio: "ignore",
           timeout: 5000,
         });
+        await pause(500);
+      }
       await new Promise((resolve) => proxy.close(resolve));
       assert.equal(path.dirname(path.resolve(profile)), path.resolve(os.tmpdir()));
       assert.ok(path.basename(profile).startsWith("dhwaniflow-release-test-"));
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 15, retryDelay: 300 });
     });
     child = spawn(
       path.join(application, "DhwaniFlow.exe"),
