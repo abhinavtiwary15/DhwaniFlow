@@ -42,6 +42,8 @@ class AgentTaskManager {
       targetWindow: entry.targetWindow || null,
       status: entry.status,
       step: entry.step,
+      actionId: entry.actionId,
+      requestId: entry.requestId,
       startedAt: entry.startedAt,
     }));
   }
@@ -96,6 +98,8 @@ class AgentTaskManager {
     const userOnUpdate = options.onUpdate;
     const wrappedOnUpdate = (payload) => {
       if (payload && typeof payload === "object") {
+        taskEntry.actionId = payload.actionId;
+        taskEntry.requestId = payload.requestId;
         if (typeof payload.status === "string") {
           taskEntry.status = payload.status;
         }
@@ -161,11 +165,11 @@ class AgentTaskManager {
   }
 
   confirmStep(approved, token = {}) {
-    const { runId, step } = token && typeof token === "object" ? token : {};
+    const { runId, step, actionId } = token && typeof token === "object" ? token : {};
     if (runId) {
       const entry = this.tasks.get(runId);
       if (!entry) return false;
-      return entry.loop.confirmStep(Boolean(approved), { runId, step });
+      return entry.loop.confirmStep(Boolean(approved), { runId, step, ...(actionId !== undefined ? { actionId } : {}) });
     }
 
     const pending = [];
@@ -182,11 +186,11 @@ class AgentTaskManager {
   }
 
   confirmCloudConsent(approved, token = {}) {
-    const { runId } = token && typeof token === "object" ? token : {};
+    const { runId, requestId } = token && typeof token === "object" ? token : {};
     if (runId) {
       const entry = this.tasks.get(runId);
       if (!entry) return false;
-      return entry.loop.confirmCloudConsent(Boolean(approved), { runId });
+      return entry.loop.confirmCloudConsent(Boolean(approved), { runId, ...(requestId !== undefined ? { requestId } : {}) });
     }
 
     const pending = [];
