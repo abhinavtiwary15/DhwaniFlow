@@ -28,7 +28,7 @@ function buildSystemPrompt() {
     '- {"action":"wait","ms":1000,"thought":"..."}',
     '- {"action":"done","summary":"...","evidence":"..."}',
     '- {"action":"fail","reason":"..."}',
-    'Include "stepCompleted" (boolean for multi-step subgoals) and "expectedEffect" (concise observable change expected on the target window).',
+    'Include "stepCompleted" for each completed subgoal and "expectedEffect" as exact new text expected on the target, especially after submission. Prefer a current UIA element ID to coordinates.',
     "Prefer referencing elementId from the UIA list whenever available. Keep steps minimal and safe.",
   ].join("\n");
 }
@@ -80,6 +80,9 @@ async function planNextAction({
         `Goal: ${goal}`,
         `Active Window: ${observation.windowTitle || "(unknown)"} (${observation.processName || "unknown"})`,
         `Screen Size: ${observation.screenWidth}x${observation.screenHeight}`,
+        observation.windowBounds
+          ? `Window rectangle in desktop pixels (x, y, width, height): ${Object.values(observation.windowBounds).join(", ")}. Any supplied click coordinates must be desktop pixels within this rectangle.`
+          : "",
         history.length
           ? `Previous Steps:\n${history.map((h, i) => `${i + 1}. ${h.summary}`).join("\n")}`
           : "Previous Steps: none",
