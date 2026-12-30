@@ -443,11 +443,11 @@ declare global {
       agentCancel?: (token?: { runId?: string }) => Promise<{ cancelled: boolean }>;
       agentConfirmStep?: (
         approved: boolean,
-        token?: { runId?: string; step?: number }
+        token?: { runId?: string; step?: number; actionId?: string }
       ) => Promise<{ ok: boolean }>;
       agentConfirmCloudConsent?: (
         approved: boolean,
-        token?: { runId?: string }
+        token?: { runId?: string; requestId?: string }
       ) => Promise<{ ok: boolean }>;
       agentSetCloudKey?: (apiKey: string) => Promise<{ ok: boolean; configured: boolean }>;
       agentGetCloudKeyStatus?: () => Promise<{ configured: boolean }>;
