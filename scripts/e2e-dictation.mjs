@@ -140,6 +140,7 @@ class FakeLocalServer {
                 action: "type",
                 text: "deploy staging now",
                 pressEnter: true,
+                expectedEffect: "Draft Notes - Submitted",
                 thought: "Type deploy staging now and press enter",
               }
             : {
@@ -928,6 +929,14 @@ process.stdout.write(data.transcript || "");
       fakeServer.transcript = transcript;
       fs.writeFileSync(executorSinkPath, "");
 
+      await panelSession.eval(`
+        window.__e2eVoiceConfirmDispose?.();
+        window.__e2eVoiceConfirmId = null;
+        window.__e2eVoiceConfirmDispose = window.electronAPI.onCommandConfirmRequired(
+          (payload) => { window.__e2eVoiceConfirmId = payload?.confirmId; }
+        );
+        true;
+      `);
       // Trigger command mode start
       await mainSession.eval(`globalThis.__dhwaniflowWindowManager.sendToggleCommand(); true;`);
       await delay(1200);
@@ -947,7 +956,12 @@ process.stdout.write(data.transcript || "");
         }
         let confirmed = false;
         for (let c = 0; c < 10; c++) {
-          confirmed = await panelSession.eval(`window.electronAPI.confirmPendingCommand(true)`);
+          const result = await panelSession.eval(`
+            window.__e2eVoiceConfirmId
+              ? window.electronAPI.confirmPendingCommand(true, window.__e2eVoiceConfirmId)
+              : null
+          `);
+          confirmed = result?.confirmed === true;
           if (confirmed) break;
           await delay(250);
         }
@@ -1212,7 +1226,7 @@ process.stdout.write(data.transcript || "");
         window.__e2eAgentDispose = window.electronAPI.onAgentStepUpdate((payload) => {
           window.__e2eAgentUpdates.push(payload);
           if (payload && payload.status === "confirm_required") {
-            window.__e2ePendingConfirm = { runId: payload.runId, step: payload.step };
+            window.__e2ePendingConfirm = { runId: payload.runId, step: payload.step, actionId: payload.actionId };
           }
         });
         window.__e2eAgentRunPromise = window.electronAPI.agentRun(
