@@ -66,6 +66,7 @@ class CommandHandler {
     clearTimeout(this.dismissTimer);
     const win = this._getActiveWindow();
     if (win) win.webContents.send("command-overlay-update", payload);
+    this.windowManager?.sendToControlPanel?.("command-overlay-update", payload);
   }
   _dismissAfter(ms) {
     clearTimeout(this.dismissTimer);
@@ -113,7 +114,7 @@ class CommandHandler {
     this._cancelPendingEntry(pending);
     return true;
   }
-  confirmPending(approved, confirmId) {
+  confirmPending(approved, confirmId, observation) {
     if (typeof approved !== "boolean") return false;
     const pending = this.pending;
     if (!pending || !pending.awaitingConfirmation) return false;
@@ -123,7 +124,7 @@ class CommandHandler {
       return true;
     }
 
-    const recheckObservation = this.getObservation();
+    const recheckObservation = observation ?? this.getObservation();
     if (
       !recheckObservation ||
       recheckObservation.sensitiveContext ||
@@ -152,8 +153,11 @@ class CommandHandler {
 
     if (
       hasTargetWindowChanged(pending.observation, recheckObservation) ||
+      (["type_text", "press"].includes(pending.parsed.commandId) &&
+        Object.hasOwn(pending.observation, "focusedControlId") &&
+        (!pending.observation.focusedControlId ||
+          pending.observation.focusedControlId !== recheckObservation.focusedControlId)) ||
       (pending.binding?.recipient &&
-        recheckObservation.recipient &&
         pending.binding.recipient !== recheckObservation.recipient)
     ) {
       this._cancelPendingEntry(pending, {
@@ -225,7 +229,8 @@ class CommandHandler {
       this._dismissAfter(800);
       return { success: true, cancelled: true };
     }
-    const observation = options.observation ?? this.getObservation();
+    const observed = options.observation ?? this.getObservation();
+    const observation = typeof observed?.then === "function" ? await observed : observed;
     const safety = evaluateCommandSafety(parsed, observation, options);
     if (safety.decision === "block") {
       this._notifyOverlay({ state: "blocked", text: "blocked" });
@@ -255,7 +260,7 @@ class CommandHandler {
     }
     if (safety.decision === "allow") {
       if (options.observation === undefined) {
-        const recheckObservation = this.getObservation();
+        const recheckObservation = await this.getObservation();
         if (
           !recheckObservation ||
           recheckObservation.sensitiveContext ||
@@ -322,17 +327,16 @@ class CommandHandler {
         if (this.pending !== pending) return;
         this._cancelPendingEntry(pending, { timedOut: true });
       }, this.confirmTimeoutMs);
-      const win = this._getActiveWindow();
-      if (win) {
-        win.webContents.send("command-confirm-required", {
-          confirmId,
-          commandId: parsed.commandId,
-          params: parsed.params,
-          transcript: raw,
-          reason: safety.reason,
-          label: this._formatActionLabel(parsed),
-        });
-      }
+      const confirmation = {
+        confirmId,
+        commandId: parsed.commandId,
+        params: parsed.params,
+        transcript: raw,
+        reason: safety.reason,
+        label: this._formatActionLabel(parsed),
+      };
+      this._getActiveWindow()?.webContents.send("command-confirm-required", confirmation);
+      this.windowManager?.sendToControlPanel?.("command-confirm-required", confirmation);
       this._notifyOverlay({
         state: "confirming",
         confirmId,
