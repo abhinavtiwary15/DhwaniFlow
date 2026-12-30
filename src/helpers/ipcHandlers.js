@@ -551,17 +551,23 @@ class IPCHandlers {
     };
   }
   async _clearAppData(event) {
-    const result = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
-      type: "warning",
-      buttons: ["Delete All App Data", "Cancel"],
-      defaultId: 1,
-      cancelId: 1,
-      title: "Delete all app data?",
-      message:
-        "Delete history, dictionary, snippets, settings, cached recordings and your saved API key?",
-      detail: "This cannot be undone.",
-    });
-    if (result.response !== 0)
+    const isTestClearConfirm =
+      !app?.isPackaged &&
+      process.env.NODE_ENV === "test" &&
+      process.env.DHWANIFLOW_TEST_CLEAR_CONFIRM === "1";
+    const result = isTestClearConfirm
+      ? { response: 1 }
+      : await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
+          type: "warning",
+          buttons: ["Delete All App Data", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          title: "Delete all app data?",
+          message:
+            "Delete history, dictionary, snippets, settings, cached recordings and your saved API key?",
+          detail: "This cannot be undone.",
+        });
+    if (!isTestClearConfirm && result.response !== 0)
       return {
         success: false,
         cancelled: true,

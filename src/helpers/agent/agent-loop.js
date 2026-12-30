@@ -1,4 +1,5 @@
 const path = require("node:path");
+const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { app, screen } = require("electron");
@@ -546,6 +547,28 @@ function verifyPostActionEffect({
 }
 
 function runHelperAction(action, param1 = "", param2 = "", signal) {
+  if (signal?.aborted) {
+    return Promise.resolve({ success: false, cancelled: true, error: "Action cancelled" });
+  }
+  if (!app?.isPackaged && process.env.NODE_ENV === "test" && process.env.DHWANIFLOW_TEST_INPUT_SINK) {
+    try {
+      const sinkPath = process.env.DHWANIFLOW_TEST_INPUT_SINK;
+      fs.mkdirSync(path.dirname(sinkPath), { recursive: true });
+      fs.appendFileSync(
+        sinkPath,
+        `${JSON.stringify({
+          ts: Date.now(),
+          action,
+          param1: String(param1),
+          param2: String(param2),
+        })}\n`,
+        "utf8"
+      );
+      return Promise.resolve({ success: true, inert: true });
+    } catch (err) {
+      return Promise.resolve({ success: false, error: err?.message || "Failed to write test input sink" });
+    }
+  }
   if (process.platform !== "win32") {
     return Promise.resolve({ success: false, error: "Windows helper unavailable on this OS" });
   }

@@ -138,9 +138,9 @@ class FakeLocalServer {
           this.vlmCallCount === 1
             ? {
                 action: "type",
-                text: "e2e-skydive-typed",
+                text: "deploy staging now",
                 pressEnter: true,
-                thought: "Type e2e-skydive-typed and press enter",
+                thought: "Type deploy staging now and press enter",
               }
             : {
                 action: "done",
@@ -414,6 +414,9 @@ async function main() {
   const executorSinkPath = path.join(scratchDir, "executor-sink.jsonl");
   fs.writeFileSync(executorSinkPath, "");
 
+  const inputSinkPath = path.join(scratchDir, "input-sink.jsonl");
+  fs.writeFileSync(inputSinkPath, "");
+
   const userDataDir = path.join(scratchDir, "userData");
   fs.mkdirSync(userDataDir, { recursive: true });
 
@@ -463,6 +466,7 @@ process.stdout.write(data.transcript || "");
   console.log(`[E2E] Fake audio: ${fakeAudioPath}`);
   console.log(`[E2E] Paste sink: ${pasteSinkPath}`);
   console.log(`[E2E] Executor sink: ${executorSinkPath}`);
+  console.log(`[E2E] Input sink: ${inputSinkPath}`);
 
   // Resolve Electron executable
   const electronPkgPath = path.join(REPO_ROOT, "node_modules", "electron");
@@ -495,6 +499,8 @@ process.stdout.write(data.transcript || "");
           DHWANIFLOW_TEST_FAKE_AUDIO_PATH: fakeAudioPath,
           DHWANIFLOW_TEST_PASTE_SINK: pasteSinkPath,
           DHWANIFLOW_TEST_EXECUTOR_SINK: executorSinkPath,
+          DHWANIFLOW_TEST_INPUT_SINK: inputSinkPath,
+          DHWANIFLOW_TEST_CLEAR_CONFIRM: "1",
           DHWANIFLOW_TEST_USER_DATA_DIR: userDataDir,
           DHWANIFLOW_CHANNEL: "test",
         },
@@ -1129,6 +1135,7 @@ process.stdout.write(data.transcript || "");
     fakeServer.vlmCallCount = 0;
     fakeServer.vlmRequests = [];
     fs.writeFileSync(pasteSinkPath, "");
+    fs.writeFileSync(inputSinkPath, "");
 
     // Provide a deterministic observe() to the real SkydiveAgentLoop so headless CI
     // desktops do not fail closed on UIA/PowerShell focus while exercising the full
@@ -1144,27 +1151,42 @@ process.stdout.write(data.transcript || "");
           LoopProto.__origRunForE2E = LoopProto.run;
         }
         const sinkFile = process.env.DHWANIFLOW_TEST_PASTE_SINK || "";
+        const inputSinkFile = process.env.DHWANIFLOW_TEST_INPUT_SINK || "";
         LoopProto.run = function (opts = {}) {
           const deterministicObserve = async () => {
             const sinkContent = sinkFile && fs.existsSync(sinkFile) ? fs.readFileSync(sinkFile, "utf8") : "";
-            const typed = sinkContent.includes("e2e-skydive-typed");
+            const typed = sinkContent.includes("deploy staging now");
+            let pressedEnter = false;
+            if (inputSinkFile && fs.existsSync(inputSinkFile)) {
+              const lines = fs.readFileSync(inputSinkFile, "utf8").split(/\\r?\\n/).filter(Boolean);
+              pressedEnter = lines.some((line) => {
+                try {
+                  const evt = JSON.parse(line);
+                  return evt.action === "press" && evt.param1 === "enter";
+                } catch {
+                  return false;
+                }
+              });
+            }
+            const submitted = typed && pressedEnter;
             return {
               timestamp: Date.now(),
-              windowTitle: "Untitled - Notepad",
+              windowTitle: submitted ? "Draft Notes - Submitted" : "Draft Notes - Notepad",
               processName: "notepad.exe",
               hwnd: "101",
               sensitiveContext: false,
               uiaUnavailable: false,
               privacyRedacted: false,
               elements: [{ id: 1, name: "Text Editor", controlType: "Edit" }],
-              ocrText: typed ? "e2e-skydive-typed" : "",
-              ocrLines: typed ? ["e2e-skydive-typed"] : [],
+              ocrText: submitted ? "deploy staging now [Submitted]" : typed ? "deploy staging now" : "",
+              ocrLines: submitted ? ["deploy staging now [Submitted]"] : typed ? ["deploy staging now"] : [],
               screenshotBase64: "",
               screenshotSent: false,
               screenshotSkippedReason: "selective_context_sufficient",
               screenWidth: 1920,
               screenHeight: 1080,
               scaleFactor: 1,
+              windowBounds: { x: 100, y: 100, width: 800, height: 600 },
               displayBounds: { x: 0, y: 0, width: 1920, height: 1080 },
             };
           };
@@ -1194,7 +1216,7 @@ process.stdout.write(data.transcript || "");
           }
         });
         window.__e2eAgentRunPromise = window.electronAPI.agentRun(
-          "Type e2e-skydive-typed and press enter"
+          "Type deploy staging now and press enter"
         );
         return true;
       })()
@@ -1215,8 +1237,12 @@ process.stdout.write(data.transcript || "");
 
     // Ensure action did not execute before confirmation
     const preConfirmPaste = fs.readFileSync(pasteSinkPath, "utf8");
-    if (preConfirmPaste.includes("e2e-skydive-typed")) {
+    if (preConfirmPaste.includes("deploy staging now")) {
       throw new Error("Skydive agent executed type action before user confirmation!");
+    }
+    const preConfirmInput = fs.readFileSync(inputSinkPath, "utf8").trim();
+    if (preConfirmInput.length > 0) {
+      throw new Error(`Skydive agent dispatched inert input before confirmation: ${preConfirmInput}`);
     }
 
     // Verify stale approval token is rejected, then approve with exact { runId, step }
@@ -1240,8 +1266,23 @@ process.stdout.write(data.transcript || "");
     }
 
     const postExecPaste = fs.readFileSync(pasteSinkPath, "utf8");
-    if (!postExecPaste.includes("e2e-skydive-typed")) {
+    if (!postExecPaste.includes("deploy staging now")) {
       throw new Error(`Skydive agent type action did not reach paste sink: ${JSON.stringify(postExecPaste)}`);
+    }
+
+    const inputSinkLines = fs
+      .readFileSync(inputSinkPath, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line));
+    if (
+      inputSinkLines.length !== 1 ||
+      inputSinkLines[0].action !== "press" ||
+      inputSinkLines[0].param1 !== "enter"
+    ) {
+      throw new Error(
+        `Expected exactly one 'press' 'enter' dispatch in input-sink.jsonl, got: ${JSON.stringify(inputSinkLines)}`
+      );
     }
 
     if (fakeServer.vlmCallCount < 2) {
@@ -1256,25 +1297,12 @@ process.stdout.write(data.transcript || "");
       }
     }
 
-    // Verify task session persisted and clearTaskSessions() resets agentListTasks() to []
+    // Verify task session persisted, store synthetic cloud key, then invoke real clearAppData() IPC
     const tasksBeforeClear = await panelSession.eval(`window.electronAPI.agentListTasks(20)`);
     if (!Array.isArray(tasksBeforeClear) || !tasksBeforeClear.some((t) => t.runId === pendingConfirm.runId && t.status === "done")) {
       throw new Error(`agentListTasks() missing completed staged run ${pendingConfirm.runId}: ${JSON.stringify(tasksBeforeClear)}`);
     }
 
-    await mainSession.eval(`
-      (() => {
-        const req = process.mainModule?.require || process.getBuiltinModule("module").createRequire(process.cwd() + "/package.json");
-        const path = req("node:path");
-        const taskStorePath = path.join(process.cwd(), "src/helpers/agent/task-store.js");
-        req(taskStorePath).clearTaskSessions();
-        return true;
-      })()
-    `);
-    const tasksAfterClear = await panelSession.eval(`window.electronAPI.agentListTasks(20)`);
-    if (!Array.isArray(tasksAfterClear) || tasksAfterClear.length !== 0) {
-      throw new Error(`Expected agentListTasks() to return [] after clearTaskSessions(), got: ${JSON.stringify(tasksAfterClear)}`);
-    }
     await mainSession.eval(`
       (() => {
         const req = process.mainModule?.require || process.getBuiltinModule("module").createRequire(process.cwd() + "/package.json");
@@ -1287,6 +1315,46 @@ process.stdout.write(data.transcript || "");
         return true;
       })()
     `);
+
+    await panelSession.eval(`window.electronAPI.agentSetCloudKey("synthetic-e2e-cloud-key")`);
+    const keyStatusBeforeClear = await panelSession.eval(`window.electronAPI.agentGetCloudKeyStatus()`);
+    if (keyStatusBeforeClear?.configured !== true) {
+      throw new Error(`Expected agentGetCloudKeyStatus().configured === true before clearAppData, got: ${JSON.stringify(keyStatusBeforeClear)}`);
+    }
+
+    // clearAppData() destroys and recreates BrowserWindows; invoke it and reconnect CDP targets
+    try {
+      await panelSession.eval(`window.electronAPI.clearAppData()`);
+    } catch {
+      // Expected if panel BrowserWindow is destroyed mid-IPC while recreating windows
+    }
+    panelSession.close();
+    overlaySession.close();
+    panelSession = null;
+    overlaySession = null;
+
+    await delay(1000);
+    const resetPages = await fetchTargets(cdpPort, 40, true);
+    const resetPanelTarget = resetPages.find((t) => t.url && t.url.includes("panel=true"));
+    const resetOverlayTarget = resetPages.find(
+      (t) => t.type === "page" && t.url && !t.url.includes("panel=true")
+    );
+    if (!resetPanelTarget || !resetOverlayTarget) {
+      throw new Error(
+        `Could not find recreated windows after clearAppData() (panel: ${!!resetPanelTarget}, overlay: ${!!resetOverlayTarget})`
+      );
+    }
+    panelSession = await CdpSession.connect(resetPanelTarget.webSocketDebuggerUrl);
+    overlaySession = await CdpSession.connect(resetOverlayTarget.webSocketDebuggerUrl);
+
+    const tasksAfterClear = await panelSession.eval(`window.electronAPI.agentListTasks(20)`);
+    if (!Array.isArray(tasksAfterClear) || tasksAfterClear.length !== 0) {
+      throw new Error(`Expected agentListTasks() to return [] after clearAppData(), got: ${JSON.stringify(tasksAfterClear)}`);
+    }
+    const keyStatusAfterClear = await panelSession.eval(`window.electronAPI.agentGetCloudKeyStatus()`);
+    if (keyStatusAfterClear?.configured !== false) {
+      throw new Error(`Expected agentGetCloudKeyStatus().configured === false after clearAppData(), got: ${JSON.stringify(keyStatusAfterClear)}`);
+    }
     console.log("[E2E] Skydive staged multi-step Agent & session reset verified cleanly:", agentRes.summary);
 
     // ================================================================
