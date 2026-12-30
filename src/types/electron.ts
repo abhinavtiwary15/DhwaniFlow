@@ -415,7 +415,13 @@ declare global {
         lmstudio: { running: boolean; endpoint: string; models: string[]; visionModels: string[] };
       }>;
       agentRun?: (
-        goal: string | { goal: string; executionMode?: "foreground" | "background" }
+        goal:
+          | string
+          | {
+              goal: string;
+              executionMode?: "foreground" | "background";
+              targetWindow?: { hwnd: string; processName?: string; windowTitle?: string } | null;
+            }
       ) => Promise<{
         status: string;
         runId?: string;
@@ -437,12 +443,14 @@ declare global {
       agentCancel?: (token?: { runId?: string }) => Promise<{ cancelled: boolean }>;
       agentConfirmStep?: (
         approved: boolean,
-        token?: { runId?: string; step?: number }
+        token?: { runId?: string; step?: number; actionId?: string }
       ) => Promise<{ ok: boolean }>;
       agentConfirmCloudConsent?: (
         approved: boolean,
-        token?: { runId?: string }
+        token?: { runId?: string; requestId?: string }
       ) => Promise<{ ok: boolean }>;
+      agentSetCloudKey?: (apiKey: string) => Promise<{ ok: boolean; configured: boolean }>;
+      agentGetCloudKeyStatus?: () => Promise<{ configured: boolean }>;
       agentGetStatus?: () => Promise<{
         running: boolean;
         activeCount?: number;
@@ -473,12 +481,44 @@ declare global {
           runId: string;
           goal: string;
           executionMode: "foreground" | "background";
+          targetWindow?: { hwnd: string; processName?: string; windowTitle?: string } | null;
           status: string;
           step: number;
           startedAt: number;
         }>
       >;
-      onAgentStepUpdate?: (callback: (payload: any) => void) => () => void;
+      agentListWindows?: () => Promise<
+        Array<{
+          hwnd: string;
+          processName: string;
+          windowTitle: string;
+        }>
+      >;
+      onAgentStepUpdate?: (
+        callback: (payload: {
+          runId?: string;
+          goal?: string;
+          executionMode?: "foreground" | "background";
+          status?: string;
+          message?: string;
+          summary?: string;
+          error?: string;
+          step?: number;
+          endpoint?: string;
+          provider?: string;
+          hasScreenshot?: boolean;
+          dataScope?: {
+            screenshot?: boolean;
+            ocr?: boolean;
+            uia?: boolean;
+            includesScreenshot?: boolean;
+            includesOcr?: boolean;
+            includesUia?: boolean;
+            windowTitle?: boolean | string;
+          };
+          [key: string]: any;
+        }) => void
+      ) => () => void;
       onGuideAnnotationUpdate?: (callback: (payload: any) => void) => () => void;
 
       // Logging

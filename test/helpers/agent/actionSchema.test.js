@@ -55,4 +55,41 @@ describe("action-schema", () => {
     const rawCoords = validateAndResolveAction({ action: "click", x: 300, y: 200 });
     assert.deepEqual(rawCoords.targetBounds, { x: 276, y: 184, width: 48, height: 32 });
   });
+
+  test("preserves stepCompleted, expectedEffect, expectedProcessName, expectedWindowTitle, and done evidence", () => {
+    const clickAction = validateAndResolveAction(
+      JSON.stringify({
+        action: "click",
+        x: 100,
+        y: 200,
+        stepCompleted: true,
+        expectedEffect: "  Save dialog opens  ",
+        expectedProcessName: "  NotePad  ",
+        expectedWindowTitle: "  Save As  ",
+      })
+    );
+    assert.equal(clickAction.stepCompleted, true);
+    assert.equal(clickAction.expectedEffect, "Save dialog opens");
+    assert.equal(clickAction.expectedProcessName, "notepad");
+    assert.equal(clickAction.expectedWindowTitle, "Save As");
+
+    const launchAction = validateAndResolveAction({
+      action: "launch_app",
+      appName: "Calculator",
+      stepCompleted: 1,
+      expectedProcessName: "Calc",
+    });
+    assert.equal(launchAction.stepCompleted, true);
+    assert.equal(launchAction.expectedProcessName, "calc");
+    assert.equal(launchAction.expectedEffect, "");
+    assert.equal(launchAction.expectedWindowTitle, "");
+
+    const doneAction = validateAndResolveAction({
+      action: "done",
+      summary: "All done",
+      evidence: "Window title changed to Saved",
+    });
+    assert.equal(doneAction.evidence, "Window title changed to Saved");
+    assert.equal(doneAction.stepCompleted, false);
+  });
 });

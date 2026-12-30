@@ -3,6 +3,14 @@
 # Lightweight Windows OCR helper using Windows.Media.Ocr WinRT API.
 # Outputs JSON: { "ocrAvailable": bool, "text": string, "lines": string[] }
 
+param(
+    [int]$X = [int]::MinValue,
+    [int]$Y = [int]::MinValue,
+    [int]$Width = 0,
+    [int]$Height = 0,
+    [switch]$ImageStdin
+)
+
 $ErrorActionPreference = "Stop"
 
 function Write-OcrFallback {
@@ -39,19 +47,14 @@ try {
         Write-OcrFallback
     }
 
-    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    if ($bounds.Width -le 0 -or $bounds.Height -le 0) {
+    if (-not $ImageStdin) {
         Write-OcrFallback
     }
-
-    $bitmap = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $memStream = New-Object System.IO.MemoryStream
+    $encoded = [Console]::In.ReadToEnd()
+    if (-not $encoded -or $encoded.Length -gt 8388608) { Write-OcrFallback }
+    $image = [Convert]::FromBase64String($encoded)
+    $memStream = [System.IO.MemoryStream]::new($image)
     try {
-        $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-        $bitmap.Save($memStream, [System.Drawing.Imaging.ImageFormat]::Bmp)
-        $memStream.Position = 0
-
         $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($memStream)
         $decoderTask = $asTaskGeneric.MakeGenericMethod([Windows.Graphics.Imaging.BitmapDecoder]).Invoke(
             $null,
@@ -87,8 +90,6 @@ try {
         } | ConvertTo-Json -Depth 3 -Compress
     } finally {
         if ($memStream) { $memStream.Dispose() }
-        if ($graphics) { $graphics.Dispose() }
-        if ($bitmap) { $bitmap.Dispose() }
     }
 } catch {
     Write-OcrFallback

@@ -95,6 +95,8 @@ class FakeLocalServer {
     this.mode = "success";
     this.transcript = "bhai please PR merge kar do";
     this.requests = [];
+    this.vlmRequests = [];
+    this.vlmCallCount = 0;
     this.syntheticKey = "dhwani-test-api-key-abcdef0123456789";
   }
 
@@ -127,10 +129,28 @@ class FakeLocalServer {
       }
 
       if (u.pathname === "/v1/chat/completions" && req.method === "POST") {
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        this.vlmCallCount += 1;
+        this.vlmRequests.push({ call: this.vlmCallCount, body: rawBody });
+        const reply =
+          this.vlmCallCount === 1
+            ? {
+                action: "type",
+                text: "deploy staging now",
+                pressEnter: true,
+                expectedEffect: "Draft Notes - Submitted",
+                thought: "Type deploy staging now and press enter",
+              }
+            : {
+                action: "done",
+                summary: "Skydive multi-step agent verified",
+              };
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
-            choices: [{ message: { content: JSON.stringify({ action: "done", summary: "Skydive agent verified" }) } }],
+            choices: [{ message: { content: JSON.stringify(reply) } }],
           })
         );
         return;
@@ -395,6 +415,9 @@ async function main() {
   const executorSinkPath = path.join(scratchDir, "executor-sink.jsonl");
   fs.writeFileSync(executorSinkPath, "");
 
+  const inputSinkPath = path.join(scratchDir, "input-sink.jsonl");
+  fs.writeFileSync(inputSinkPath, "");
+
   const userDataDir = path.join(scratchDir, "userData");
   fs.mkdirSync(userDataDir, { recursive: true });
 
@@ -444,6 +467,7 @@ process.stdout.write(data.transcript || "");
   console.log(`[E2E] Fake audio: ${fakeAudioPath}`);
   console.log(`[E2E] Paste sink: ${pasteSinkPath}`);
   console.log(`[E2E] Executor sink: ${executorSinkPath}`);
+  console.log(`[E2E] Input sink: ${inputSinkPath}`);
 
   // Resolve Electron executable
   const electronPkgPath = path.join(REPO_ROOT, "node_modules", "electron");
@@ -476,6 +500,8 @@ process.stdout.write(data.transcript || "");
           DHWANIFLOW_TEST_FAKE_AUDIO_PATH: fakeAudioPath,
           DHWANIFLOW_TEST_PASTE_SINK: pasteSinkPath,
           DHWANIFLOW_TEST_EXECUTOR_SINK: executorSinkPath,
+          DHWANIFLOW_TEST_INPUT_SINK: inputSinkPath,
+          DHWANIFLOW_TEST_CLEAR_CONFIRM: "1",
           DHWANIFLOW_TEST_USER_DATA_DIR: userDataDir,
           DHWANIFLOW_CHANNEL: "test",
         },
@@ -903,6 +929,14 @@ process.stdout.write(data.transcript || "");
       fakeServer.transcript = transcript;
       fs.writeFileSync(executorSinkPath, "");
 
+      await panelSession.eval(`
+        window.__e2eVoiceConfirmDispose?.();
+        window.__e2eVoiceConfirmId = null;
+        window.__e2eVoiceConfirmDispose = window.electronAPI.onCommandConfirmRequired(
+          (payload) => { window.__e2eVoiceConfirmId = payload?.confirmId; }
+        );
+        true;
+      `);
       // Trigger command mode start
       await mainSession.eval(`globalThis.__dhwaniflowWindowManager.sendToggleCommand(); true;`);
       await delay(1200);
@@ -922,7 +956,12 @@ process.stdout.write(data.transcript || "");
         }
         let confirmed = false;
         for (let c = 0; c < 10; c++) {
-          confirmed = await panelSession.eval(`window.electronAPI.confirmPendingCommand(true)`);
+          const result = await panelSession.eval(`
+            window.__e2eVoiceConfirmId
+              ? window.electronAPI.confirmPendingCommand(true, window.__e2eVoiceConfirmId)
+              : null
+          `);
+          confirmed = result?.confirmed === true;
           if (confirmed) break;
           await delay(250);
         }
@@ -1099,26 +1138,238 @@ process.stdout.write(data.transcript || "");
     console.log("[E2E] Stalled body handled cleanly.");
 
     // ================================================================
-    // Assert Skydive Agent Discovery & Local VLM Loop
+    // Assert Skydive Agent Discovery & Staged Multi-Step VLM Loop
     // ================================================================
-    console.log("\n[E2E] Asserting Skydive Agent discovery & local VLM execution...");
+    console.log("\n[E2E] Asserting Skydive Agent discovery & staged multi-step VLM execution...");
+    testReport.step = "skydive-agent-staged";
     const discovered = await panelSession.eval(`window.electronAPI.agentDiscoverModels()`);
     if (discovered?.ollama?.running) {
       console.log("[E2E] Local Ollama runtime detected:", discovered.ollama.models);
     }
+    fakeServer.vlmCallCount = 0;
+    fakeServer.vlmRequests = [];
+    fs.writeFileSync(pasteSinkPath, "");
+    fs.writeFileSync(inputSinkPath, "");
+
+    // Provide a deterministic observe() to the real SkydiveAgentLoop so headless CI
+    // desktops do not fail closed on UIA/PowerShell focus while exercising the full
+    // real Electron IPC, VLM HTTP, confirm_required, executeAgentAction, and readback path.
+    await mainSession.eval(`
+      (() => {
+        const req = process.mainModule?.require || process.getBuiltinModule("module").createRequire(process.cwd() + "/package.json");
+        const fs = req("node:fs");
+        const path = req("node:path");
+        const loopMod = req(path.join(process.cwd(), "src/helpers/agent/agent-loop.js"));
+        const LoopProto = loopMod.SkydiveAgentLoop.prototype;
+        if (!LoopProto.__origRunForE2E) {
+          LoopProto.__origRunForE2E = LoopProto.run;
+        }
+        const sinkFile = process.env.DHWANIFLOW_TEST_PASTE_SINK || "";
+        const inputSinkFile = process.env.DHWANIFLOW_TEST_INPUT_SINK || "";
+        LoopProto.run = function (opts = {}) {
+          const deterministicObserve = async () => {
+            const sinkContent = sinkFile && fs.existsSync(sinkFile) ? fs.readFileSync(sinkFile, "utf8") : "";
+            const typed = sinkContent.includes("deploy staging now");
+            let pressedEnter = false;
+            if (inputSinkFile && fs.existsSync(inputSinkFile)) {
+              const lines = fs.readFileSync(inputSinkFile, "utf8").split(/\\r?\\n/).filter(Boolean);
+              pressedEnter = lines.some((line) => {
+                try {
+                  const evt = JSON.parse(line);
+                  return evt.action === "press" && evt.param1 === "enter";
+                } catch {
+                  return false;
+                }
+              });
+            }
+            const submitted = typed && pressedEnter;
+            return {
+              timestamp: Date.now(),
+              windowTitle: submitted ? "Draft Notes - Submitted" : "Draft Notes - Notepad",
+              processName: "notepad.exe",
+              hwnd: "101",
+              sensitiveContext: false,
+              uiaUnavailable: false,
+              privacyRedacted: false,
+              elements: [{ id: 1, name: "Text Editor", controlType: "Edit" }],
+              ocrText: submitted ? "deploy staging now [Submitted]" : typed ? "deploy staging now" : "",
+              ocrLines: submitted ? ["deploy staging now [Submitted]"] : typed ? ["deploy staging now"] : [],
+              screenshotBase64: "",
+              screenshotSent: false,
+              screenshotSkippedReason: "selective_context_sufficient",
+              screenWidth: 1920,
+              screenHeight: 1080,
+              scaleFactor: 1,
+              windowBounds: { x: 100, y: 100, width: 800, height: 600 },
+              displayBounds: { x: 0, y: 0, width: 1920, height: 1080 },
+            };
+          };
+          return LoopProto.__origRunForE2E.call(this, {
+            ...opts,
+            observe: opts.observe || deterministicObserve,
+          });
+        };
+        return true;
+      })()
+    `);
+
     await panelSession.eval(`
       (async () => {
         await window.electronAPI.setSetting("vlmEndpoint", "http://127.0.0.1:${fakeServer.port}");
         await window.electronAPI.setSetting("vlmModel", "qwen2.5vl:7b");
         await window.electronAPI.setSetting("agentMode", "active");
+        window.__e2eAgentUpdates = [];
+        window.__e2ePendingConfirm = null;
+        if (typeof window.__e2eAgentDispose === "function") {
+          window.__e2eAgentDispose();
+        }
+        window.__e2eAgentDispose = window.electronAPI.onAgentStepUpdate((payload) => {
+          window.__e2eAgentUpdates.push(payload);
+          if (payload && payload.status === "confirm_required") {
+            window.__e2ePendingConfirm = { runId: payload.runId, step: payload.step, actionId: payload.actionId };
+          }
+        });
+        window.__e2eAgentRunPromise = window.electronAPI.agentRun(
+          "Type deploy staging now and press enter"
+        );
         return true;
       })()
     `);
-    const agentRes = await panelSession.eval(`window.electronAPI.agentRun("test skydive goal")`);
-    if (!agentRes || agentRes.status !== "done") {
-      throw new Error(`Skydive agentRun failed: ${JSON.stringify(agentRes)}`);
+
+    let pendingConfirm = null;
+    for (let w = 0; w < 40; w++) {
+      await delay(250);
+      pendingConfirm = await panelSession.eval(`window.__e2ePendingConfirm`);
+      if (pendingConfirm) break;
     }
-    console.log("[E2E] Skydive Agent E2E verified cleanly:", agentRes.summary);
+    if (!pendingConfirm || !pendingConfirm.runId || !pendingConfirm.step) {
+      const updates = await panelSession.eval(`window.__e2eAgentUpdates`);
+      throw new Error(
+        `Skydive agent did not emit confirm_required for type(pressEnter: true). Updates: ${JSON.stringify(updates)}`
+      );
+    }
+
+    // Ensure action did not execute before confirmation
+    const preConfirmPaste = fs.readFileSync(pasteSinkPath, "utf8");
+    if (preConfirmPaste.includes("deploy staging now")) {
+      throw new Error("Skydive agent executed type action before user confirmation!");
+    }
+    const preConfirmInput = fs.readFileSync(inputSinkPath, "utf8").trim();
+    if (preConfirmInput.length > 0) {
+      throw new Error(`Skydive agent dispatched inert input before confirmation: ${preConfirmInput}`);
+    }
+
+    // Verify stale approval token is rejected, then approve with exact { runId, step }
+    const staleConfirmRes = await panelSession.eval(
+      `window.electronAPI.agentConfirmStep(true, { runId: "stale-run-id", step: ${JSON.stringify(pendingConfirm.step)} })`
+    );
+    if (staleConfirmRes?.ok !== false) {
+      throw new Error(`Expected stale agentConfirmStep to be rejected, got: ${JSON.stringify(staleConfirmRes)}`);
+    }
+
+    const confirmRes = await panelSession.eval(
+      `window.electronAPI.agentConfirmStep(true, ${JSON.stringify(pendingConfirm)})`
+    );
+    if (confirmRes?.ok !== true) {
+      throw new Error(`agentConfirmStep failed: ${JSON.stringify(confirmRes)}`);
+    }
+
+    const agentRes = await panelSession.eval(`window.__e2eAgentRunPromise`);
+    if (!agentRes || agentRes.status !== "done") {
+      throw new Error(`Skydive staged agentRun failed: ${JSON.stringify(agentRes)}`);
+    }
+
+    const postExecPaste = fs.readFileSync(pasteSinkPath, "utf8");
+    if (!postExecPaste.includes("deploy staging now")) {
+      throw new Error(`Skydive agent type action did not reach paste sink: ${JSON.stringify(postExecPaste)}`);
+    }
+
+    const inputSinkLines = fs
+      .readFileSync(inputSinkPath, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line));
+    if (
+      inputSinkLines.length !== 1 ||
+      inputSinkLines[0].action !== "press" ||
+      inputSinkLines[0].param1 !== "enter"
+    ) {
+      throw new Error(
+        `Expected exactly one 'press' 'enter' dispatch in input-sink.jsonl, got: ${JSON.stringify(inputSinkLines)}`
+      );
+    }
+
+    if (fakeServer.vlmCallCount < 2) {
+      throw new Error(`Expected staged multi-step VLM calls (>=2), got ${fakeServer.vlmCallCount}`);
+    }
+
+    const agentUpdates = await panelSession.eval(`window.__e2eAgentUpdates`);
+    const statuses = agentUpdates.map((u) => u?.status);
+    for (const expectedStatus of ["confirm_required", "executing", "done"]) {
+      if (!statuses.includes(expectedStatus)) {
+        throw new Error(`Missing expected agent-step-update status '${expectedStatus}'. Got: ${JSON.stringify(statuses)}`);
+      }
+    }
+
+    // Verify task session persisted, store synthetic cloud key, then invoke real clearAppData() IPC
+    const tasksBeforeClear = await panelSession.eval(`window.electronAPI.agentListTasks(20)`);
+    if (!Array.isArray(tasksBeforeClear) || !tasksBeforeClear.some((t) => t.runId === pendingConfirm.runId && t.status === "done")) {
+      throw new Error(`agentListTasks() missing completed staged run ${pendingConfirm.runId}: ${JSON.stringify(tasksBeforeClear)}`);
+    }
+
+    await mainSession.eval(`
+      (() => {
+        const req = process.mainModule?.require || process.getBuiltinModule("module").createRequire(process.cwd() + "/package.json");
+        const path = req("node:path");
+        const loopMod = req(path.join(process.cwd(), "src/helpers/agent/agent-loop.js"));
+        if (loopMod.SkydiveAgentLoop.prototype.__origRunForE2E) {
+          loopMod.SkydiveAgentLoop.prototype.run = loopMod.SkydiveAgentLoop.prototype.__origRunForE2E;
+          delete loopMod.SkydiveAgentLoop.prototype.__origRunForE2E;
+        }
+        return true;
+      })()
+    `);
+
+    await panelSession.eval(`window.electronAPI.agentSetCloudKey("synthetic-e2e-cloud-key")`);
+    const keyStatusBeforeClear = await panelSession.eval(`window.electronAPI.agentGetCloudKeyStatus()`);
+    if (keyStatusBeforeClear?.configured !== true) {
+      throw new Error(`Expected agentGetCloudKeyStatus().configured === true before clearAppData, got: ${JSON.stringify(keyStatusBeforeClear)}`);
+    }
+
+    // clearAppData() destroys and recreates BrowserWindows; invoke it and reconnect CDP targets
+    try {
+      await panelSession.eval(`window.electronAPI.clearAppData()`);
+    } catch {
+      // Expected if panel BrowserWindow is destroyed mid-IPC while recreating windows
+    }
+    panelSession.close();
+    overlaySession.close();
+    panelSession = null;
+    overlaySession = null;
+
+    await delay(1000);
+    const resetPages = await fetchTargets(cdpPort, 40, true);
+    const resetPanelTarget = resetPages.find((t) => t.url && t.url.includes("panel=true"));
+    const resetOverlayTarget = resetPages.find(
+      (t) => t.type === "page" && t.url && !t.url.includes("panel=true")
+    );
+    if (!resetPanelTarget || !resetOverlayTarget) {
+      throw new Error(
+        `Could not find recreated windows after clearAppData() (panel: ${!!resetPanelTarget}, overlay: ${!!resetOverlayTarget})`
+      );
+    }
+    panelSession = await CdpSession.connect(resetPanelTarget.webSocketDebuggerUrl);
+    overlaySession = await CdpSession.connect(resetOverlayTarget.webSocketDebuggerUrl);
+
+    const tasksAfterClear = await panelSession.eval(`window.electronAPI.agentListTasks(20)`);
+    if (!Array.isArray(tasksAfterClear) || tasksAfterClear.length !== 0) {
+      throw new Error(`Expected agentListTasks() to return [] after clearAppData(), got: ${JSON.stringify(tasksAfterClear)}`);
+    }
+    const keyStatusAfterClear = await panelSession.eval(`window.electronAPI.agentGetCloudKeyStatus()`);
+    if (keyStatusAfterClear?.configured !== false) {
+      throw new Error(`Expected agentGetCloudKeyStatus().configured === false after clearAppData(), got: ${JSON.stringify(keyStatusAfterClear)}`);
+    }
+    console.log("[E2E] Skydive staged multi-step Agent & session reset verified cleanly:", agentRes.summary);
 
     // ================================================================
     // Assert F06: Settings Persistence Across Full App Restart

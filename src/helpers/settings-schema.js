@@ -16,6 +16,8 @@ const enumKeys = {
   panelStartPosition: ["bottom-left", "bottom-right", "center"],
   agentMode: ["tutor", "active"],
   vlmProvider: ["ollama", "lmstudio", "custom"],
+  cloudProvider: ["none", "openai", "openrouter", "custom"],
+  cloudConsentMode: ["ask_per_task", "disabled"],
 };
 const stringKeys = new Set([
   "uiLanguage",
@@ -27,6 +29,8 @@ const stringKeys = new Set([
   "whisperModel",
   "vlmEndpoint",
   "vlmModel",
+  "cloudEndpoint",
+  "cloudModel",
 ]);
 const numberKeys = { transcriptRetentionDays: [1, 3650], micWarmHoldSeconds: [0, 900] };
 const allowedKeys = new Set([

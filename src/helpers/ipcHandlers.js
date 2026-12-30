@@ -8,6 +8,7 @@ const {
   systemPreferences,
 } = require("electron");
 const fs = require("node:fs/promises");
+const path = require("node:path");
 const { trustedIpc, validateSender } = require("./ipc-security");
 const {
   validateSetting,
@@ -18,6 +19,12 @@ const {
 const { broadcastToWindows } = require("./windowBroadcast");
 const { registerSttIpc, handleCancel } = require("./stt/stt-ipc");
 const { registerAgentIpc } = require("./agent/agent-ipc");
+const { queryWindowsUiaTree } = require("./agent/screen-observer");
+const {
+  clearTaskSessions,
+  lockTaskStoreForReset,
+  unlockTaskStoreForReset,
+} = require("./agent/task-store");
 const { commandHandler } = require("./commands/handler");
 const { getCommandKeyterms } = require("./commands");
 const debugLogger = require("./debugLogger");
@@ -53,6 +60,10 @@ class IPCHandlers {
       environment = this.environmentManager;
     commandHandler.setDependencies({
       windowManager: wm,
+      getObservation: () =>
+        process.platform === "win32" &&
+        !(!app.isPackaged && process.env.NODE_ENV === "test" && process.env.DHWANIFLOW_TEST_EXECUTOR_SINK)
+          ? queryWindowsUiaTree() : {},
       clipboardManager: this.clipboardManager,
       historyEnabled: () => db.getSetting("dataRetentionEnabled", true),
       pasteOptions: () => ({
@@ -279,9 +290,17 @@ class IPCHandlers {
     ipcMain.handle("cancel-voice-command", () => ({
       cancelled: commandHandler.cancelPending(),
     }));
-    ipcMain.handle("confirm-voice-command", (_event, approved, confirmId) => ({
-      confirmed: commandHandler.confirmPending(Boolean(approved), confirmId),
-    }));
+    ipcMain.handle("confirm-voice-command", async (_event, approved, confirmId) => {
+      if (typeof approved !== "boolean") {
+        throw new Error("Approval must be a literal boolean");
+      }
+      if (confirmId !== undefined && confirmId !== null && typeof confirmId !== "string") {
+        throw new Error("Invalid confirmId");
+      }
+      if (!confirmId) return { confirmed: false };
+      const observation = approved ? await commandHandler.getObservation() : undefined;
+      return { confirmed: commandHandler.confirmPending(approved, confirmId, observation) };
+    });
     ipcMain.handle("get-command-history", () => commandHandler.getHistory());
     ipcMain.handle("clear-command-history", () => commandHandler.clearHistory());
     ipcMain.handle("get-command-keyterms", () => getCommandKeyterms());
@@ -398,12 +417,16 @@ class IPCHandlers {
       databaseManager: db,
       windowManager: wm,
     });
-    registerAgentIpc({
+    const registeredAgentTaskManager = registerAgentIpc({
       ipcMain,
       databaseManager: db,
       windowManager: wm,
       clipboardManager: this.clipboardManager,
     });
+    this.agentCloudKeyStore = registeredAgentTaskManager.cloudKeyStore || null;
+    if (!this.agentTaskManager) {
+      this.agentTaskManager = this.taskManager || registeredAgentTaskManager;
+    }
     const logHandler = (_event, entry) => {
       if (
         !entry ||
@@ -533,17 +556,23 @@ class IPCHandlers {
     };
   }
   async _clearAppData(event) {
-    const result = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
-      type: "warning",
-      buttons: ["Delete All App Data", "Cancel"],
-      defaultId: 1,
-      cancelId: 1,
-      title: "Delete all app data?",
-      message:
-        "Delete history, dictionary, snippets, settings, cached recordings and your saved API key?",
-      detail: "This cannot be undone.",
-    });
-    if (result.response !== 0)
+    const isTestClearConfirm =
+      !app?.isPackaged &&
+      process.env.NODE_ENV === "test" &&
+      process.env.DHWANIFLOW_TEST_CLEAR_CONFIRM === "1";
+    const result = isTestClearConfirm
+      ? { response: 1 }
+      : await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), {
+          type: "warning",
+          buttons: ["Delete All App Data", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          title: "Delete all app data?",
+          message:
+            "Delete history, dictionary, snippets, settings, cached recordings and your saved API key?",
+          detail: "This cannot be undone.",
+        });
+    if (!isTestClearConfirm && result.response !== 0)
       return {
         success: false,
         cancelled: true,
@@ -553,6 +582,17 @@ class IPCHandlers {
     await handleCancel(event);
     app.isResettingData = true;
     try {
+      await this.agentTaskManager?.beginResetAndDrain?.();
+      lockTaskStoreForReset();
+      await this.agentTaskManager?.clearCloudKey?.();
+      await this.agentCloudKeyStore?.clearCloudApiKey?.();
+      const userDataPath = typeof app.getPath === "function" ? app.getPath("userData") : null;
+      if (userDataPath) {
+        await fs.unlink(path.join(userDataPath, "cloud-key.enc")).catch((err) => {
+          if (err?.code !== "ENOENT") throw err;
+        });
+      }
+      clearTaskSessions();
       const windows = BrowserWindow.getAllWindows(),
         sessions = new Set(windows.map((win) => win.webContents.session));
       for (const win of windows) win.destroy();
@@ -572,6 +612,8 @@ class IPCHandlers {
         success: true,
       };
     } finally {
+      this.agentTaskManager?.endReset?.();
+      unlockTaskStoreForReset();
       app.isResettingData = false;
     }
   }

@@ -280,3 +280,109 @@ test("CommandHandler: clearHistory resets history list", async () => {
   handler.clearHistory();
   assert.equal(handler.getHistory().length, 0);
 });
+
+test("CommandHandler: rejects non-boolean approvals and aborts on target window change", async () => {
+  let executed = 0;
+  let currentObs = { windowTitle: "Notepad", processName: "notepad", hwnd: "100" };
+  const handler = new CommandHandler({
+    execute: async () => {
+      executed += 1;
+      return { success: true };
+    },
+    getObservation: () => currentObs,
+  });
+  const confirmEvents = [];
+  handler.setDependencies({
+    windowManager: {
+      mainWindow: {
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel, payload) => {
+            if (channel === "command-confirm-required") confirmEvents.push(payload);
+          },
+        },
+      },
+    },
+  });
+
+  const p1 = handler.handleTranscript("chrome kholo");
+  const { confirmId } = confirmEvents[0];
+  assert.equal(handler.confirmPending("true", confirmId), false);
+  assert.equal(handler.confirmPending(1, confirmId), false);
+  assert.equal(executed, 0);
+
+  // Target window changes before affirmative approval
+  currentObs = { windowTitle: "PowerShell", processName: "powershell", hwnd: "200" };
+  assert.equal(handler.confirmPending(true, confirmId), false);
+  const res1 = await p1;
+  assert.equal(res1.cancelled, true);
+  assert.equal(res1.reason, "target_changed");
+  assert.equal(executed, 0);
+});
+
+test("CommandHandler: rejects repeated/stale confirmPending replies and runs freshness recheck on allow commands", async () => {
+  let executed = 0;
+  let obsCalls = 0;
+  let currentObs = { windowTitle: "Notepad", processName: "notepad", hwnd: "100" };
+  const handler = new CommandHandler({
+    execute: async () => {
+      executed += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      return { success: true };
+    },
+    getObservation: () => {
+      obsCalls += 1;
+      return currentObs;
+    },
+  });
+  const confirmEvents = [];
+  handler.setDependencies({
+    windowManager: {
+      mainWindow: {
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel, payload) => {
+            if (channel === "command-confirm-required") confirmEvents.push(payload);
+          },
+        },
+      },
+    },
+  });
+
+  // 1. Repeated confirmPending replies (with or without confirmId) return false after settlement
+  const p1 = handler.handleTranscript("chrome kholo");
+  const { confirmId } = confirmEvents[0];
+  assert.equal(handler.confirmPending(true, confirmId), true);
+  assert.equal(handler.confirmPending(true, confirmId), false);
+  assert.equal(handler.confirmPending(true), false);
+  const r1 = await p1;
+  assert.equal(r1.success, true);
+  assert.equal(executed, 1);
+
+  // 2. Routine ("allow") command runs freshness recheck before dispatch and aborts on target_changed
+  obsCalls = 0;
+  const handlerAllow = new CommandHandler({
+    execute: async () => {
+      executed += 1;
+      return { success: true };
+    },
+    getObservation: () => {
+      obsCalls += 1;
+      if (obsCalls === 1) {
+        return { windowTitle: "Chrome", processName: "chrome", hwnd: "300" };
+      }
+      return { windowTitle: "1Password", processName: "1password", hwnd: "400" };
+    },
+  });
+
+  const allowRes = await handlerAllow.handleTranscript("next tab");
+  assert.equal(obsCalls, 2);
+  assert.equal(allowRes.cancelled, true);
+  assert.equal(allowRes.reason, "target_changed");
+  assert.equal(executed, 1);
+
+  // 3. Tutor mode stays read-only and never executes
+  const tutorRes = await handlerAllow.handleTranscript("next tab", { agentMode: "tutor" });
+  assert.equal(tutorRes.tutorHighlight, true);
+  assert.equal(executed, 1);
+});

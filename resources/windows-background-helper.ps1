@@ -7,13 +7,14 @@
 
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("click", "type", "scroll")]
+    [ValidateSet("click", "type", "scroll", "hotkey", "readback")]
     [string]$Action,
     [string]$ProcessName = "",
     [string]$WindowTitle = "",
     [string]$Hwnd = "",
     [int]$ElementId = 0,
     [string]$ElementName = "",
+    [string]$ControlId = "",
     [int]$X = 0,
     [int]$Y = 0,
     [ValidateSet("left", "right", "double")]
@@ -22,10 +23,12 @@ param(
     [switch]$PressEnter,
     [ValidateSet("up", "down")]
     [string]$Direction = "down",
-    [int]$Amount = 3
+    [int]$Amount = 3,
+    [string]$Keys = ""
 )
 
 $ErrorActionPreference = "Stop"
+$script:hasDispatched = $false
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -59,10 +62,22 @@ public class DhwaniFlowBgWin32 {
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, StringBuilder lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
     [DllImport("user32.dll")]
     public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
 
-    [DllImport("user32.dll")]
+    [DllImport("user32.dll", SetLastError = true)]
     public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
@@ -71,6 +86,8 @@ public class DhwaniFlowBgWin32 {
     public const uint WM_KEYDOWN = 0x0100;
     public const uint WM_KEYUP = 0x0101;
     public const uint WM_CHAR = 0x0102;
+    public const uint WM_GETTEXT = 0x000D;
+    public const uint WM_GETTEXTLENGTH = 0x000E;
     public const uint WM_LBUTTONDOWN = 0x0201;
     public const uint WM_LBUTTONUP = 0x0202;
     public const uint WM_LBUTTONDBLCLK = 0x0203;
@@ -80,7 +97,11 @@ public class DhwaniFlowBgWin32 {
 
     public const int MK_LBUTTON = 0x0001;
     public const int MK_RBUTTON = 0x0002;
+    public const int VK_BACK = 0x08;
+    public const int VK_TAB = 0x09;
     public const int VK_RETURN = 0x0D;
+    public const int VK_CONTROL = 0x11;
+    public const int VK_ESCAPE = 0x1B;
     public const uint CWP_SKIPINVISIBLE = 0x0001;
 
     public static IntPtr MakeLParam(int low, int high) {
@@ -101,6 +122,36 @@ public class DhwaniFlowBgWin32 {
         }, IntPtr.Zero);
         return list;
     }
+
+    [DllImport("user32.dll")]
+    public static extern int GetWindowLong(IntPtr hWnd, int index);
+
+    public static IntPtr FindUniqueChildEditHwnd(IntPtr parent) {
+        IntPtr found = IntPtr.Zero;
+        int matches = 0;
+        EnumChildWindows(parent, (hWnd, lParam) => {
+            var cls = new StringBuilder(128);
+            GetClassName(hWnd, cls, cls.Capacity);
+            string name = cls.ToString();
+            if (name.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0) {
+                matches++;
+                found = hWnd;
+            }
+            return true;
+        }, IntPtr.Zero);
+        const int GWL_STYLE = -16, ES_PASSWORD = 0x20;
+        return matches == 1 && (GetWindowLong(found, GWL_STYLE) & ES_PASSWORD) == 0
+            ? found : IntPtr.Zero;
+    }
+
+    public static string GetControlText(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return "";
+        int len = SendMessage(hWnd, WM_GETTEXTLENGTH, IntPtr.Zero, IntPtr.Zero).ToInt32();
+        if (len <= 0) return "";
+        var sb = new StringBuilder(len + 2);
+        SendMessage(hWnd, WM_GETTEXT, new IntPtr(sb.Capacity), sb);
+        return sb.ToString();
+    }
 }
 "@
 
@@ -109,15 +160,48 @@ function Write-JsonResult {
         [bool]$Success,
         [string]$Method = "none",
         [string]$HwndValue = "",
-        [string]$ErrorMessage = ""
+        [string]$ErrorMessage = "",
+        [string]$TextValue = $null,
+        [string]$WindowTitleValue = $null,
+        [string]$ProcessNameValue = $null,
+        [string]$ControlIdValue = "",
+        [bool]$Dispatched = $script:hasDispatched
     )
-    @{
+    $result = @{
         success = $Success
         method = $Method
         hwnd = $HwndValue
         error = $ErrorMessage
-    } | ConvertTo-Json -Compress
+        dispatched = $Dispatched
+        controlId = $ControlIdValue
+    }
+    if ($null -ne $TextValue) {
+        $result.text = $TextValue
+    }
+    if ($null -ne $WindowTitleValue) {
+        $result.windowTitle = $WindowTitleValue
+    }
+    if ($null -ne $ProcessNameValue) {
+        $result.processName = $ProcessNameValue
+    }
+    $result | ConvertTo-Json -Compress
     exit 0
+}
+
+function Invoke-CheckedPostMessage {
+    param(
+        [IntPtr]$TargetHwnd,
+        [uint32]$Msg,
+        [IntPtr]$WParam,
+        [IntPtr]$LParam,
+        [string]$HwndString = ""
+    )
+    $ok = [DhwaniFlowBgWin32]::PostMessage($TargetHwnd, $Msg, $WParam, $LParam)
+    if (-not $ok) {
+        $errCode = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        Write-JsonResult -Success $false -Method "win32:PostMessage" -HwndValue $HwndString -ErrorMessage "PostMessage failed (msg=0x$($Msg.ToString('X')), win32Error=$errCode)"
+    }
+    $script:hasDispatched = $true
 }
 
 function Get-ProcessNameForHwnd {
@@ -152,6 +236,12 @@ function Resolve-TargetWindow {
             if ($parsed -ne 0) {
                 $ptr = [IntPtr]$parsed
                 if ([DhwaniFlowBgWin32]::IsWindow($ptr)) {
+                    if (-not [string]::IsNullOrWhiteSpace($TargetProcess)) {
+                        $actualProc = Get-ProcessNameForHwnd -WindowHandle $ptr
+                        if ($actualProc -ine $TargetProcess) {
+                            return [IntPtr]::Zero
+                        }
+                    }
                     return $ptr
                 }
             }
@@ -226,7 +316,7 @@ function Find-UiaElement {
     $found = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $searchCond)
 
     $idx = 1
-    $nameFallback = $null
+    $match = $null
     foreach ($el in $found) {
         try {
             $cur = $el.Current
@@ -235,24 +325,17 @@ function Find-UiaElement {
             if ([double]::IsInfinity($rect.Width) -or [double]::IsInfinity($rect.Height) -or $rect.Width -le 1 -or $rect.Height -le 1) {
                 continue
             }
-            if ($TargetId -gt 0 -and $idx -eq $TargetId) {
-                return $el
-            }
-            if (-not [string]::IsNullOrWhiteSpace($TargetName) -and $cur.Name) {
-                $trimmed = $cur.Name.Trim()
-                if ($trimmed -eq $TargetName) {
-                    return $el
-                }
-                if (-not $nameFallback -and $trimmed.IndexOf($TargetName, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    $nameFallback = $el
-                }
+            $idMatches = $TargetId -le 0 -or $idx -eq $TargetId
+            $nameMatches = [string]::IsNullOrWhiteSpace($TargetName) -or ([string]$cur.Name).Trim() -eq $TargetName
+            if ($idMatches -and $nameMatches) {
+                if ($match) { return $null }
+                $match = $el
             }
             $idx++
         } catch {}
     }
 
-    if ($nameFallback) { return $nameFallback }
-    return $null
+    return $match
 }
 
 function Resolve-PostTarget {
@@ -325,18 +408,18 @@ if ($Action -eq "click") {
 
     $post = Resolve-PostTarget -WindowHandle $targetHwnd -ScreenX $X -ScreenY $Y
     if ($Button -eq "right") {
-        [void][DhwaniFlowBgWin32]::PostMessage($post.Hwnd, [DhwaniFlowBgWin32]::WM_RBUTTONDOWN, [IntPtr][DhwaniFlowBgWin32]::MK_RBUTTON, $post.LParam)
-        [void][DhwaniFlowBgWin32]::PostMessage($post.Hwnd, [DhwaniFlowBgWin32]::WM_RBUTTONUP, [IntPtr]::Zero, $post.LParam)
+        Invoke-CheckedPostMessage -TargetHwnd $post.Hwnd -Msg ([DhwaniFlowBgWin32]::WM_RBUTTONDOWN) -WParam ([IntPtr][DhwaniFlowBgWin32]::MK_RBUTTON) -LParam $post.LParam -HwndString $hwndString
+        Invoke-CheckedPostMessage -TargetHwnd $post.Hwnd -Msg ([DhwaniFlowBgWin32]::WM_RBUTTONUP) -WParam ([IntPtr]::Zero) -LParam $post.LParam -HwndString $hwndString
         Write-JsonResult -Success $true -Method "win32:PostMessage:WM_RBUTTON" -HwndValue $hwndString
     } elseif ($Button -eq "double") {
-        [void][DhwaniFlowBgWin32]::PostMessage($post.Hwnd, [DhwaniFlowBgWin32]::WM_LBUTTONDOWN, [IntPtr][DhwaniFlowBgWin32]::MK_LBUTTON, $post.LParam)
-        [void][DhwaniFlowBgWin32]::PostMessage($post.Hwnd, [DhwaniFlowBgWin32]::WM_LBUTTONUP, [IntPtr]::Zero, $post.LParam)
-        [void][DhwaniFlowBgWin32]::PostMessage($post.Hwnd, [DhwaniFlowBgWin32]::WM_LBUTTONDBLCLK, [IntPtr][DhwaniFlowBgWin32]::MK_LBUTTON, $post.LParam)
-        [void][DhwaniFlowBgWin32]::PostMessage($post.Hwnd, [DhwaniFlowBgWin32]::WM_LBUTTONUP, [IntPtr]::Zero, $post.LParam)
+        Invoke-CheckedPostMessage -TargetHwnd $post.Hwnd -Msg ([DhwaniFlowBgWin32]::WM_LBUTTONDOWN) -WParam ([IntPtr][DhwaniFlowBgWin32]::MK_LBUTTON) -LParam $post.LParam -HwndString $hwndString
+        Invoke-CheckedPostMessage -TargetHwnd $post.Hwnd -Msg ([DhwaniFlowBgWin32]::WM_LBUTTONUP) -WParam ([IntPtr]::Zero) -LParam $post.LParam -HwndString $hwndString
+        Invoke-CheckedPostMessage -TargetHwnd $post.Hwnd -Msg ([DhwaniFlowBgWin32]::WM_LBUTTONDBLCLK) -WParam ([IntPtr][DhwaniFlowBgWin32]::MK_LBUTTON) -LParam $post.LParam -HwndString $hwndString
+        Invoke-CheckedPostMessage -TargetHwnd $post.Hwnd -Msg ([DhwaniFlowBgWin32]::WM_LBUTTONUP) -WParam ([IntPtr]::Zero) -LParam $post.LParam -HwndString $hwndString
         Write-JsonResult -Success $true -Method "win32:PostMessage:WM_LBUTTONDBLCLK" -HwndValue $hwndString
     } else {
-        [void][DhwaniFlowBgWin32]::PostMessage($post.Hwnd, [DhwaniFlowBgWin32]::WM_LBUTTONDOWN, [IntPtr][DhwaniFlowBgWin32]::MK_LBUTTON, $post.LParam)
-        [void][DhwaniFlowBgWin32]::PostMessage($post.Hwnd, [DhwaniFlowBgWin32]::WM_LBUTTONUP, [IntPtr]::Zero, $post.LParam)
+        Invoke-CheckedPostMessage -TargetHwnd $post.Hwnd -Msg ([DhwaniFlowBgWin32]::WM_LBUTTONDOWN) -WParam ([IntPtr][DhwaniFlowBgWin32]::MK_LBUTTON) -LParam $post.LParam -HwndString $hwndString
+        Invoke-CheckedPostMessage -TargetHwnd $post.Hwnd -Msg ([DhwaniFlowBgWin32]::WM_LBUTTONUP) -WParam ([IntPtr]::Zero) -LParam $post.LParam -HwndString $hwndString
         Write-JsonResult -Success $true -Method "win32:PostMessage:WM_LBUTTON" -HwndValue $hwndString
     }
 }
@@ -346,17 +429,24 @@ if ($Action -eq "type") {
         Write-JsonResult -Success $false -Method "none" -HwndValue $hwndString -ErrorMessage "Text is required"
     }
 
+    $targetEl = $null
+    $nativeEditor = [IntPtr]::Zero
     if ($root) {
         $editTypes = @(
             [System.Windows.Automation.ControlType]::Edit,
             [System.Windows.Automation.ControlType]::Document
         )
-        $targetEl = $null
         if ($ElementId -gt 0 -or -not [string]::IsNullOrWhiteSpace($ElementName)) {
             $targetEl = Find-UiaElement -Root $root -TargetId $ElementId -TargetName $ElementName -ControlTypes $editTypes
         }
         if (-not $targetEl) {
-            $targetEl = Find-UiaElement -Root $root -TargetId 1 -TargetName "" -ControlTypes $editTypes
+            if ($ElementId -gt 0 -or $ElementName) {
+                Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "Requested editor unavailable"
+            }
+            $targetEl = Find-UiaElement -Root $root -TargetId 0 -TargetName "" -ControlTypes $editTypes
+        }
+        if ($targetEl -and $ControlId -and ($targetEl.GetRuntimeId() -join ":") -ne $ControlId) {
+            Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "Editor identity changed"
         }
         if ($targetEl) {
             if ($targetEl.Current.IsPassword) {
@@ -366,11 +456,12 @@ if ($Action -eq "type") {
             if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePat)) {
                 if (-not $valuePat.Current.IsReadOnly) {
                     $valuePat.SetValue($Text)
+                    $script:hasDispatched = $true
                     if ($PressEnter) {
                         $nativeHandle = [IntPtr]$targetEl.Current.NativeWindowHandle
                         $enterTarget = if ($nativeHandle -ne [IntPtr]::Zero) { $nativeHandle } else { $targetHwnd }
-                        [void][DhwaniFlowBgWin32]::PostMessage($enterTarget, [DhwaniFlowBgWin32]::WM_KEYDOWN, [IntPtr][DhwaniFlowBgWin32]::VK_RETURN, [IntPtr]1)
-                        [void][DhwaniFlowBgWin32]::PostMessage($enterTarget, [DhwaniFlowBgWin32]::WM_KEYUP, [IntPtr][DhwaniFlowBgWin32]::VK_RETURN, [IntPtr]1)
+                        Invoke-CheckedPostMessage -TargetHwnd $enterTarget -Msg ([DhwaniFlowBgWin32]::WM_KEYDOWN) -WParam ([IntPtr][DhwaniFlowBgWin32]::VK_RETURN) -LParam ([IntPtr]1) -HwndString $hwndString
+                        Invoke-CheckedPostMessage -TargetHwnd $enterTarget -Msg ([DhwaniFlowBgWin32]::WM_KEYUP) -WParam ([IntPtr][DhwaniFlowBgWin32]::VK_RETURN) -LParam ([IntPtr]1) -HwndString $hwndString
                     }
                     Write-JsonResult -Success $true -Method "uia:ValuePattern" -HwndValue $hwndString
                 }
@@ -378,13 +469,31 @@ if ($Action -eq "type") {
         }
     }
 
-    $charTarget = $targetHwnd
+    if (-not $targetEl -and $ElementId -le 0 -and -not $ElementName) {
+        $nativeEditor = [DhwaniFlowBgWin32]::FindUniqueChildEditHwnd($targetHwnd)
+    }
+    if (-not $targetEl -and ($nativeEditor -eq [IntPtr]::Zero -or
+            ($ControlId -and ("hwnd:{0:X}" -f $nativeEditor.ToInt64()) -ne $ControlId))) {
+        Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "No unique editor is available"
+    }
+    $charTarget = $nativeEditor
+    if ($targetEl) {
+        try {
+            $nativeHandle = [IntPtr]$targetEl.Current.NativeWindowHandle
+            if ($nativeHandle -ne [IntPtr]::Zero) {
+                $charTarget = $nativeHandle
+            }
+        } catch {}
+    }
+    if ($charTarget -eq [IntPtr]::Zero) {
+        Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "Editor has no verified native input handle"
+    }
     foreach ($ch in $Text.ToCharArray()) {
-        [void][DhwaniFlowBgWin32]::PostMessage($charTarget, [DhwaniFlowBgWin32]::WM_CHAR, [IntPtr][int]$ch, [IntPtr]1)
+        Invoke-CheckedPostMessage -TargetHwnd $charTarget -Msg ([DhwaniFlowBgWin32]::WM_CHAR) -WParam ([IntPtr][int]$ch) -LParam ([IntPtr]1) -HwndString $hwndString
     }
     if ($PressEnter) {
-        [void][DhwaniFlowBgWin32]::PostMessage($charTarget, [DhwaniFlowBgWin32]::WM_KEYDOWN, [IntPtr][DhwaniFlowBgWin32]::VK_RETURN, [IntPtr]1)
-        [void][DhwaniFlowBgWin32]::PostMessage($charTarget, [DhwaniFlowBgWin32]::WM_KEYUP, [IntPtr][DhwaniFlowBgWin32]::VK_RETURN, [IntPtr]1)
+        Invoke-CheckedPostMessage -TargetHwnd $charTarget -Msg ([DhwaniFlowBgWin32]::WM_KEYDOWN) -WParam ([IntPtr][DhwaniFlowBgWin32]::VK_RETURN) -LParam ([IntPtr]1) -HwndString $hwndString
+        Invoke-CheckedPostMessage -TargetHwnd $charTarget -Msg ([DhwaniFlowBgWin32]::WM_KEYUP) -WParam ([IntPtr][DhwaniFlowBgWin32]::VK_RETURN) -LParam ([IntPtr]1) -HwndString $hwndString
     }
     Write-JsonResult -Success $true -Method "win32:PostMessage:WM_CHAR" -HwndValue $hwndString
 }
@@ -409,8 +518,78 @@ if ($Action -eq "scroll") {
     $wheelDelta = if ($Direction -eq "up") { 120 * $Amount } else { -120 * $Amount }
     $wParam = [DhwaniFlowBgWin32]::MakeWheelWParam($wheelDelta)
     $lParam = [DhwaniFlowBgWin32]::MakeLParam($X, $Y)
-    [void][DhwaniFlowBgWin32]::PostMessage($targetHwnd, [DhwaniFlowBgWin32]::WM_MOUSEWHEEL, $wParam, $lParam)
+    Invoke-CheckedPostMessage -TargetHwnd $targetHwnd -Msg ([DhwaniFlowBgWin32]::WM_MOUSEWHEEL) -WParam $wParam -LParam $lParam -HwndString $hwndString
     Write-JsonResult -Success $true -Method "win32:PostMessage:WM_MOUSEWHEEL" -HwndValue $hwndString
+}
+
+if ($Action -eq "hotkey") {
+    $normalizedKeys = $Keys.Trim().ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($normalizedKeys)) {
+        Write-JsonResult -Success $false -Method "none" -HwndValue $hwndString -ErrorMessage "Keys are required"
+    }
+
+    $vkMap = @{
+        "enter" = [DhwaniFlowBgWin32]::VK_RETURN
+        "return" = [DhwaniFlowBgWin32]::VK_RETURN
+        "escape" = [DhwaniFlowBgWin32]::VK_ESCAPE
+        "esc" = [DhwaniFlowBgWin32]::VK_ESCAPE
+        "tab" = [DhwaniFlowBgWin32]::VK_TAB
+        "backspace" = [DhwaniFlowBgWin32]::VK_BACK
+    }
+
+    $parts = $normalizedKeys -split '\+' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+    if ($parts.Count -eq 1 -and $vkMap.ContainsKey($parts[0])) {
+        $vk = $vkMap[$parts[0]]
+        Invoke-CheckedPostMessage -TargetHwnd $targetHwnd -Msg ([DhwaniFlowBgWin32]::WM_KEYDOWN) -WParam ([IntPtr]$vk) -LParam ([IntPtr]1) -HwndString $hwndString
+        Invoke-CheckedPostMessage -TargetHwnd $targetHwnd -Msg ([DhwaniFlowBgWin32]::WM_KEYUP) -WParam ([IntPtr]$vk) -LParam ([IntPtr]1) -HwndString $hwndString
+        Write-JsonResult -Success $true -Method "win32:PostMessage:WM_KEY" -HwndValue $hwndString
+    }
+
+    Write-JsonResult -Success $false -Method "unsupported" -HwndValue $hwndString -ErrorMessage "Unsupported background hotkey: $Keys"
+}
+
+if ($Action -eq "readback") {
+    $winTitle = Get-WindowTitleForHwnd -WindowHandle $targetHwnd
+    $readbackText = ""
+    $readbackControlId = ""
+    if ($root) {
+        $editTypes = @(
+            [System.Windows.Automation.ControlType]::Edit,
+            [System.Windows.Automation.ControlType]::Document
+        )
+        $targetEl = $null
+        if ($ElementId -gt 0 -or -not [string]::IsNullOrWhiteSpace($ElementName)) {
+            $targetEl = Find-UiaElement -Root $root -TargetId $ElementId -TargetName $ElementName -ControlTypes $editTypes
+        }
+        if (-not $targetEl) {
+            if ($ElementId -gt 0 -or $ElementName) {
+                Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "Requested readback control unavailable"
+            }
+            $targetEl = Find-UiaElement -Root $root -TargetId 0 -TargetName "" -ControlTypes $editTypes
+        }
+        if ($targetEl) {
+            if ($targetEl.Current.IsPassword) {
+                $readbackText = "[PASSWORD]"
+            } else {
+                $readbackControlId = $targetEl.GetRuntimeId() -join ":"
+                $valuePat = $null
+                $textPat = $null
+                if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePat)) {
+                    $readbackText = [string]$valuePat.Current.Value
+                } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$textPat)) {
+                    $readbackText = [string]$textPat.DocumentRange.GetText(-1)
+                }
+            }
+        }
+    }
+    if (-not $readbackControlId -and -not $targetEl -and $ElementId -le 0 -and -not $ElementName) {
+        $nativeEditor = [DhwaniFlowBgWin32]::FindUniqueChildEditHwnd($targetHwnd)
+        if ($nativeEditor -ne [IntPtr]::Zero) {
+            $readbackControlId = "hwnd:{0:X}" -f $nativeEditor.ToInt64()
+            $readbackText = [DhwaniFlowBgWin32]::GetControlText($nativeEditor)
+        }
+    }
+    Write-JsonResult -Success $true -Method "uia:Readback" -HwndValue $hwndString -TextValue $readbackText -WindowTitleValue $winTitle -ProcessNameValue $resolvedProc -ControlIdValue $readbackControlId
 }
 
 Write-JsonResult -Success $false -Method "none" -HwndValue $hwndString -ErrorMessage "Unsupported action"

@@ -93,6 +93,14 @@
       "to": "windows-uia-helper.ps1"
     },
     {
+      "from": "resources/windows-ocr-helper.ps1",
+      "to": "windows-ocr-helper.ps1"
+    },
+    {
+      "from": "resources/windows-background-helper.ps1",
+      "to": "windows-background-helper.ps1"
+    },
+    {
       "from": "LICENSE",
       "to": "LICENSE.dhwaniflow"
     }

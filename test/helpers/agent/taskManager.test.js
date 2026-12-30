@@ -41,7 +41,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
     const updates = [];
 
     const p1 = manager.startTask({
-      goal: "bg task 1",
+      goal: "inspect bg window 1",
       executionMode: "background",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
@@ -54,7 +54,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
     });
 
     const p2 = manager.startTask({
-      goal: "bg task 2",
+      goal: "inspect bg window 2",
       executionMode: "background",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
@@ -103,7 +103,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
     const bgGate = createDeferred();
 
     const fg1 = manager.startTask({
-      goal: "fg task 1",
+      goal: "check fg status 1",
       executionMode: "foreground",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
@@ -118,7 +118,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     // 2nd foreground run must return busy
     const fg2 = await manager.startTask({
-      goal: "fg task 2",
+      goal: "check fg status 2",
       executionMode: "foreground",
       agentMode: "active",
       observe: async () => makeSimpleObservation(),
@@ -128,7 +128,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     // Background run should succeed concurrently with fg1
     const bg1 = manager.startTask({
-      goal: "bg alongside fg",
+      goal: "inspect bg alongside fg",
       executionMode: "background",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
@@ -212,20 +212,27 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     // 1. Single task with pending confirmation -> omitted runId routes cleanly
     let stepCalls = 0;
+    let typedSingle = "";
     const pSingle = manager.startTask({
       goal: "single confirm",
       executionMode: "background",
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
-      observe: async () => makeSimpleObservation(),
+      observe: async () => ({
+        ...makeSimpleObservation(),
+        ocrText: typedSingle,
+      }),
       plan: async () => {
         stepCalls += 1;
         if (stepCalls === 1) {
-          return { action: "type", text: "hello", pressEnter: true };
+          return { action: "type", text: "hello", pressEnter: true, expectedEffect: "Message submitted" };
         }
         return { action: "done", summary: "confirmed" };
       },
-      execute: async () => ({ success: true }),
+      execute: async (act) => {
+        typedSingle = act.text ? "Message submitted" : "";
+        return { success: true };
+      },
       onUpdate: (u) => {
         if (u.status === "confirm_required") {
           assert.equal(manager.confirmStep(true), true);
@@ -241,21 +248,28 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
     let sA = 0;
     let sB = 0;
 
-    const makeConfirmTask = (getStep, incStep, goal) =>
-      manager.startTask({
+    const makeConfirmTask = (getStep, incStep, goal) => {
+      let typedText = "";
+      return manager.startTask({
         goal,
         executionMode: "background",
         agentMode: "active",
         vlmModel: "qwen2.5vl:7b",
-        observe: async () => makeSimpleObservation(),
+        observe: async () => ({
+          ...makeSimpleObservation(),
+          ocrText: typedText,
+        }),
         plan: async () => {
           incStep();
           if (getStep() === 1) {
-            return { action: "type", text: goal, pressEnter: true };
+            return { action: "type", text: goal, pressEnter: true, expectedEffect: "Message submitted" };
           }
           return { action: "done", summary: goal };
         },
-        execute: async () => ({ success: true }),
+        execute: async (act) => {
+          typedText = act.text ? "Message submitted" : "";
+          return { success: true };
+        },
         onUpdate: (u) => {
           if (u.status === "confirm_required") {
             pendingRuns.push({ runId: u.runId, step: u.step });
@@ -265,6 +279,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
           }
         },
       });
+    };
 
     const pA = makeConfirmTask(
       () => sA,
@@ -294,7 +309,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     // 3. Cloud consent routing without runId when single task is pending
     const pCloud = manager.startTask({
-      goal: "cloud consent single",
+      goal: "check cloud consent single",
       executionMode: "background",
       agentMode: "active",
       vlmEndpoint: "http://127.0.0.1:11434",
@@ -332,19 +347,26 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
       clearTaskSessions();
       const loop = new SkydiveAgentLoop();
       let observedInExecute = null;
+      let savedDone = false;
       const result = await loop.run({
         goal: "background run without mouse override",
         executionMode: "background",
         agentMode: "active",
         vlmModel: "qwen2.5vl:7b",
-        observe: async () => makeSimpleObservation(),
+        observe: async () => makeSimpleObservation(savedDone ? "Saved Document" : "Test Window"),
         plan: async ({ history }) =>
           history.length === 0
-            ? { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left" }
+            ? { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left", expectedEffect: "Saved Document" }
             : { action: "done", summary: "bg completed" },
         execute: async (_act, _sig, obs) => {
           observedInExecute = obs;
+          savedDone = true;
           return { success: true };
+        },
+        onUpdate: (u) => {
+          if (u.status === "confirm_required") {
+            loop.confirmStep(true, { runId: u.runId, step: u.step });
+          }
         },
       });
 
@@ -432,5 +454,149 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
 
     gate.resolve();
     await bgPromise;
+  });
+
+  test("agent:confirm-step and agent:confirm-cloud-consent reject non-boolean approvals", async () => {
+    const handlers = new Map();
+    const mockIpcMain = {
+      handle: (channel, cb) => handlers.set(channel, cb),
+    };
+    registerAgentIpc({
+      ipcMain: mockIpcMain,
+      databaseManager: { getSetting: () => "" },
+    });
+
+    const confirmStepHandler = handlers.get("agent:confirm-step");
+    const confirmCloudHandler = handlers.get("agent:confirm-cloud-consent");
+    assert.ok(confirmStepHandler);
+    assert.ok(confirmCloudHandler);
+
+    const trustedEvent = {
+      sender: ipcFixture.electron.BrowserWindow.getAllWindows()[0].webContents,
+      senderFrame: ipcFixture.electron.BrowserWindow.getAllWindows()[0].webContents.mainFrame,
+    };
+
+    for (const invalid of ["true", 1, "false", 0, null, undefined, {}]) {
+      await assert.rejects(
+        () => confirmStepHandler(trustedEvent, invalid, { runId: "r1", step: 1 }),
+        /Approval must be a literal boolean/
+      );
+      await assert.rejects(
+        () => confirmCloudHandler(trustedEvent, invalid, { runId: "r1" }),
+        /Approval must be a literal boolean/
+      );
+    }
+
+    await assert.rejects(
+      () => confirmStepHandler(trustedEvent, true, "bad-token"),
+      /Invalid confirmation token/
+    );
+  });
+
+  test("Stage 4: background mode without explicit targetWindow emits target-binding confirm_required before mutating action", async () => {
+    const loop = new SkydiveAgentLoop();
+    const confirmMessages = [];
+    let executedCount = 0;
+
+    // 1. Without explicit targetWindow -> emits confirm_required with bound target details; declining aborts with 0 executions
+    const declinedRes = await loop.run({
+      goal: "click save button",
+      executionMode: "background",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        ...makeSimpleObservation("Report.txt - Notepad", "notepad"),
+        hwnd: "0xABCD",
+      }),
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Save",
+        x: 50,
+        y: 60,
+        button: "left",
+      }),
+      execute: async () => {
+        executedCount += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          confirmMessages.push(u.message);
+          loop.confirmStep(false, { runId: u.runId, step: u.step });
+        }
+      },
+    });
+
+    assert.equal(declinedRes.status, "cancelled");
+    assert.equal(executedCount, 0);
+    assert.equal(confirmMessages.length, 1);
+    assert.match(
+      confirmMessages[0],
+      /Background execution bound to target window Report\.txt - Notepad \(notepad, hwnd=0xABCD\)\. Confirm to proceed\?/
+    );
+
+    // 2. With explicit targetWindow -> proceeds without target-binding confirm_required and verifies via execResult.readbackText
+    let explicitConfirmCount = 0;
+    let planCalls = 0;
+    const explicitLoop = new SkydiveAgentLoop();
+    const explicitRes = await explicitLoop.run({
+      goal: "type hello into notepad",
+      executionMode: "background",
+      targetWindow: { hwnd: "0xABCD", processName: "notepad", windowTitle: "Report.txt - Notepad" },
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        ...makeSimpleObservation("Report.txt - Notepad", "notepad"),
+        hwnd: "0xABCD",
+      }),
+      plan: async () => {
+        planCalls += 1;
+        if (planCalls === 1) {
+          return { action: "type", text: "hello", pressEnter: false };
+        }
+        return { action: "done", summary: "typed via readback" };
+      },
+      execute: async () => {
+        executedCount += 1;
+        return {
+          success: true,
+          dispatched: true,
+          background: true,
+          method: "uia:ValuePattern",
+          hwnd: "0xABCD",
+          readbackText: "hello",
+          readbackVerified: true,
+        };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          explicitConfirmCount += 1;
+        }
+      },
+    });
+
+    assert.equal(explicitRes.status, "done");
+    assert.equal(explicitConfirmCount, 0);
+    assert.equal(executedCount, 1);
+  });
+
+  test("Stage 4: agent:list-windows enforces validateSender", async () => {
+    const handlers = new Map();
+    const mockIpcMain = {
+      handle: (channel, cb) => handlers.set(channel, cb),
+    };
+    registerAgentIpc({
+      ipcMain: mockIpcMain,
+      databaseManager: { getSetting: () => "" },
+    });
+
+    const listWindowsHandler = handlers.get("agent:list-windows");
+    assert.ok(listWindowsHandler);
+
+    await assert.rejects(
+      () => listWindowsHandler({ sender: null, senderFrame: null }),
+      /IPC request rejected/
+    );
   });
 });

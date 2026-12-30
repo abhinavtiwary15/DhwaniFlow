@@ -5,6 +5,9 @@ const assert = require("node:assert/strict");
 const {
   executeBackgroundAction,
   runBackgroundHelper,
+  readbackBackgroundTarget,
+  listBackgroundWindows,
+  withTargetLock,
 } = require("../../../src/helpers/agent/background-executor");
 
 function makeMockChild() {
@@ -21,6 +24,7 @@ function makeMockChild() {
 const safeObservation = {
   windowTitle: "Untitled - Notepad",
   processName: "notepad",
+  hwnd: "0x1234",
   sensitiveContext: false,
   uiaUnavailable: false,
   elements: [{ id: 1, type: "Button", name: "Save", cx: 120, cy: 80 }],
@@ -34,21 +38,27 @@ describe("background-executor", () => {
       safeObservation,
       {
         runHelper: async (payload) => {
+          if (payload.action === "readback") {
+            return { success: true, method: "uia:Readback", hwnd: payload.hwnd, text: "", error: "" };
+          }
           receivedPayload = payload;
-          return { success: true, method: "uia:InvokePattern", error: "" };
+          return { success: true, method: "uia:InvokePattern", hwnd: payload.hwnd, error: "" };
         },
       }
     );
 
     assert.equal(res.success, true);
+    assert.equal(res.dispatched, true);
     assert.equal(res.background, true);
     assert.equal(res.method, "uia:InvokePattern");
+    assert.equal(res.hwnd, "0x1234");
+    assert.equal(res.readbackVerified, true);
     assert.equal(res.error, "");
     assert.deepEqual(receivedPayload, {
       action: "click",
       processName: "notepad",
       windowTitle: "Untitled - Notepad",
-      hwnd: "",
+      hwnd: "0x1234",
       elementId: 1,
       targetName: "Save",
       x: 120,
@@ -71,8 +81,17 @@ describe("background-executor", () => {
           },
         },
         runHelper: async (payload) => {
+          if (payload.action === "readback") {
+            return {
+              success: true,
+              method: "uia:Readback",
+              hwnd: payload.hwnd,
+              text: receivedPayload ? "hello world" : "",
+              error: "",
+            };
+          }
           receivedPayload = payload;
-          return { success: true, method: "uia:ValuePattern", error: "" };
+          return { success: true, method: "uia:ValuePattern", hwnd: payload.hwnd, error: "" };
         },
       }
     );
@@ -81,6 +100,8 @@ describe("background-executor", () => {
     assert.equal(res.success, true);
     assert.equal(res.background, true);
     assert.equal(res.method, "uia:ValuePattern");
+    assert.equal(res.readbackText, "hello world");
+    assert.equal(res.readbackVerified, true);
     assert.equal(receivedPayload.action, "type");
     assert.equal(receivedPayload.text, "hello world");
     assert.equal(receivedPayload.pressEnter, true);
@@ -94,8 +115,11 @@ describe("background-executor", () => {
       safeObservation,
       {
         runHelper: async (payload) => {
+          if (payload.action === "readback") {
+            return { success: true, method: "uia:Readback", hwnd: payload.hwnd, text: "", error: "" };
+          }
           receivedPayload = payload;
-          return { success: true, method: "uia:ScrollPattern", error: "" };
+          return { success: true, method: "uia:ScrollPattern", hwnd: payload.hwnd, error: "" };
         },
       }
     );
@@ -248,5 +272,226 @@ describe("background-executor", () => {
     assert.equal(res.method, "win32:PostMessage:WM_CHAR");
     assert.equal(res.hwnd, "0x1234");
     assert.equal(res.error, "");
+  });
+
+  test("rejects window-directed actions when bound hwnd is missing", async () => {
+    let helperCalled = false;
+    const noHwndObs = {
+      windowTitle: "Untitled - Notepad",
+      processName: "notepad",
+      sensitiveContext: false,
+      uiaUnavailable: false,
+      elements: [],
+    };
+
+    for (const action of [
+      { action: "click", x: 10, y: 10 },
+      { action: "type", text: "hello" },
+      { action: "scroll", direction: "down", amount: 2 },
+      { action: "hotkey", keys: ["enter"] },
+    ]) {
+      const res = await executeBackgroundAction(action, noHwndObs, {
+        runHelper: async () => {
+          helperCalled = true;
+          return { success: true };
+        },
+      });
+      assert.equal(res.success, false);
+      assert.equal(res.dispatched, false);
+      assert.equal(res.background, true);
+      assert.equal(res.method, "validation");
+      assert.equal(res.hwnd, "");
+      assert.match(res.error, /Missing bound target hwnd/i);
+    }
+    assert.equal(helperCalled, false);
+  });
+
+  test("serializes concurrent writes to the same hwnd via withTargetLock", async () => {
+    const events = [];
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const p1 = executeBackgroundAction(
+      { action: "type", text: "first" },
+      { ...safeObservation, hwnd: "0xAAAA" },
+      {
+        skipReadback: true,
+        runHelper: async (payload) => {
+          if (payload.action === "readback") {
+            return { success: true, method: "uia:Readback", hwnd: payload.hwnd, text: "", error: "" };
+          }
+          events.push(`start:${payload.text}`);
+          await firstGate;
+          events.push(`end:${payload.text}`);
+          return { success: true, method: "uia:ValuePattern", hwnd: payload.hwnd, error: "" };
+        },
+      }
+    );
+
+    const p2 = executeBackgroundAction(
+      { action: "type", text: "second" },
+      { ...safeObservation, hwnd: "0xaaaa" },
+      {
+        skipReadback: true,
+        runHelper: async (payload) => {
+          if (payload.action === "readback") {
+            return { success: true, method: "uia:Readback", hwnd: payload.hwnd, text: "", error: "" };
+          }
+          events.push(`start:${payload.text}`);
+          events.push(`end:${payload.text}`);
+          return { success: true, method: "uia:ValuePattern", hwnd: payload.hwnd, error: "" };
+        },
+      }
+    );
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(events, ["start:first"]);
+    releaseFirst();
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.success, true);
+    assert.equal(r2.success, true);
+    assert.deepEqual(events, ["start:first", "end:first", "start:second", "end:second"]);
+
+    const lockEvents = [];
+    await Promise.all([
+      withTargetLock("k1", async () => {
+        lockEvents.push("a1");
+        await new Promise((r) => setTimeout(r, 15));
+        lockEvents.push("a2");
+      }),
+      withTargetLock("k1", async () => {
+        lockEvents.push("b1");
+        lockEvents.push("b2");
+      }),
+    ]);
+    assert.deepEqual(lockEvents, ["a1", "a2", "b1", "b2"]);
+  });
+
+  test("cancels waiting task in withTargetLock immediately when AbortSignal aborts without running fn", async () => {
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const p1 = withTargetLock("0xBEEF", async () => {
+      await firstGate;
+      return { success: true, ran: "first" };
+    });
+
+    const ac = new AbortController();
+    let secondRan = false;
+    const p2 = withTargetLock(
+      "0xBEEF",
+      async () => {
+        secondRan = true;
+        return { success: true, ran: "second" };
+      },
+      ac.signal
+    );
+
+    let thirdRan = false;
+    const p3 = withTargetLock("0xBEEF", async () => {
+      thirdRan = true;
+      return { success: true, ran: "third" };
+    });
+
+    await new Promise((r) => setTimeout(r, 15));
+    ac.abort();
+
+    const r2 = await p2;
+    assert.equal(r2.success, false);
+    assert.equal(r2.cancelled, true);
+    assert.match(r2.error, /Cancelled while waiting for target lock/i);
+    assert.equal(secondRan, false);
+
+    releaseFirst();
+    const [r1, r3] = await Promise.all([p1, p3]);
+    assert.equal(r1.ran, "first");
+    assert.equal(r3.ran, "third");
+    assert.equal(thirdRan, true);
+  });
+
+  test("fails safely without dispatching when bound target window is closed or recreated with different hwnd/process", async () => {
+    let dispatchCount = 0;
+
+    // 1. Window closed (pre-dispatch readback fails)
+    const closedRes = await executeBackgroundAction(
+      { action: "type", text: "secret" },
+      safeObservation,
+      {
+        runHelper: async (payload) => {
+          if (payload.action === "readback") {
+            return { success: false, method: "none", hwnd: "", error: "Target window not found" };
+          }
+          dispatchCount += 1;
+          return { success: true };
+        },
+      }
+    );
+    assert.equal(closedRes.success, false);
+    assert.equal(closedRes.dispatched, false);
+    assert.equal(closedRes.error, "Bound target window closed or changed");
+    assert.equal(dispatchCount, 0);
+
+    // 2. Window recreated with different hwnd
+    const hwndMismatchRes = await executeBackgroundAction(
+      { action: "click", x: 10, y: 10 },
+      safeObservation,
+      {
+        runHelper: async (payload) => {
+          if (payload.action === "readback") {
+            return { success: true, method: "uia:Readback", hwnd: "0x9999", processName: "notepad" };
+          }
+          dispatchCount += 1;
+          return { success: true };
+        },
+      }
+    );
+    assert.equal(hwndMismatchRes.success, false);
+    assert.equal(hwndMismatchRes.dispatched, false);
+    assert.equal(hwndMismatchRes.error, "Bound target window closed or changed");
+    assert.equal(dispatchCount, 0);
+
+    // 3. Process name changed
+    const procMismatchRes = await executeBackgroundAction(
+      { action: "click", x: 10, y: 10 },
+      safeObservation,
+      {
+        runHelper: async (payload) => {
+          if (payload.action === "readback") {
+            return { success: true, method: "uia:Readback", hwnd: "0x1234", processName: "cmd" };
+          }
+          dispatchCount += 1;
+          return { success: true };
+        },
+      }
+    );
+    assert.equal(procMismatchRes.success, false);
+    assert.equal(procMismatchRes.dispatched, false);
+    assert.equal(procMismatchRes.error, "Bound target window closed or changed");
+    assert.equal(dispatchCount, 0);
+  });
+
+  test("readbackBackgroundTarget and listBackgroundWindows behave safely across platforms", async () => {
+    const rb = await readbackBackgroundTarget(
+      { hwnd: "0x1234", processName: "notepad", windowTitle: "Untitled - Notepad" },
+      {
+        runHelper: async (payload) => ({
+          success: true,
+          method: "uia:Readback",
+          hwnd: payload.hwnd,
+          text: "hello",
+          error: "",
+        }),
+      }
+    );
+    assert.equal(rb.success, true);
+    assert.equal(rb.text, "hello");
+
+    const nonWin = await listBackgroundWindows({ platform: "darwin" });
+    assert.deepEqual(nonWin, []);
   });
 });

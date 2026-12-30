@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   evaluateActionSafety,
   evaluateCommandSafety,
+  requiresAffirmativeApproval,
 } = require("../../../src/helpers/agent/safety-policy");
 
 describe("safety-policy", () => {
@@ -151,5 +152,147 @@ describe("safety-policy", () => {
       { sensitiveContext: false }
     );
     assert.equal(escRes.decision, "allow");
+  });
+
+  test("classifies consequential click, launch_app, and hotkey actions via shared requiresAffirmativeApproval", () => {
+    for (const label of [
+      "Send",
+      "Delete",
+      "Submit",
+      "Confirm",
+      "Pay Now",
+      "Checkout",
+      "Save",
+      "Uninstall",
+    ]) {
+      const clickByTarget = { action: "click", x: 10, y: 10, targetName: label };
+      assert.equal(requiresAffirmativeApproval(clickByTarget, {}), true, `targetName=${label}`);
+      assert.equal(
+        evaluateActionSafety(clickByTarget, { sensitiveContext: false }, { agentMode: "active" })
+          .decision,
+        "confirm"
+      );
+
+      const clickByElement = { action: "click", elementId: 7, x: 10, y: 10 };
+      const obs = { sensitiveContext: false, elements: [{ id: 7, name: label }] };
+      assert.equal(requiresAffirmativeApproval(clickByElement, obs), true, `element=${label}`);
+      assert.equal(
+        evaluateActionSafety(clickByElement, obs, { agentMode: "active" }).decision,
+        "confirm"
+      );
+    }
+
+    const clickByThought = {
+      action: "click",
+      x: 10,
+      y: 10,
+      targetName: "Primary Button",
+      thought: "Click to deploy to production",
+    };
+    assert.equal(
+      evaluateActionSafety(clickByThought, { sensitiveContext: false }, { agentMode: "active" })
+        .decision,
+      "confirm"
+    );
+
+    const benignObs = {
+      sensitiveContext: false,
+      elements: [{ id: 1, type: "TabItem", name: "Next Tab", x: 0, y: 0, width: 40, height: 20 }],
+    };
+    const benignClick = { action: "click", x: 10, y: 10, targetName: "Next Tab" };
+    assert.equal(requiresAffirmativeApproval(benignClick, benignObs), false);
+    assert.equal(
+      evaluateActionSafety(benignClick, benignObs, { agentMode: "active" }).decision,
+      "allow"
+    );
+
+    const launchApp = { action: "launch_app", appName: "notepad" };
+    assert.equal(requiresAffirmativeApproval(launchApp, {}), true);
+    assert.equal(
+      evaluateActionSafety(launchApp, { sensitiveContext: false }, { agentMode: "active" })
+        .decision,
+      "confirm"
+    );
+
+    const openAppCmd = { commandId: "open_app", params: { appKey: "notepad" } };
+    assert.equal(requiresAffirmativeApproval(openAppCmd, {}), true);
+    assert.equal(
+      evaluateCommandSafety(openAppCmd, { sensitiveContext: false }, { agentMode: "tutor" })
+        .decision,
+      "tutor_highlight"
+    );
+  });
+
+  test("Stage 2: requires confirmation for icon-only, empty-name, localized, or unresolved click controls", () => {
+    const expectedReason =
+      "Action effect on target control cannot be verified as non-mutating; confirm before clicking.";
+
+    // Icon-only / empty-name / non-descriptive button controls
+    for (const name of ["", "   ", "...", "×", "🔥", "Enviar", "Guardar", "Primary Action"]) {
+      const obs = {
+        sensitiveContext: false,
+        elements: [{ id: 10, type: "Button", name, x: 10, y: 10, width: 30, height: 30 }],
+      };
+      const click = {
+        action: "click",
+        elementId: 10,
+        x: 20,
+        y: 20,
+        thought: "Click to continue safely",
+      };
+      const res = evaluateActionSafety(click, obs, { agentMode: "active" });
+      assert.equal(res.decision, "confirm", `expected confirm for button name="${name}"`);
+      assert.equal(res.reason, expectedReason);
+    }
+
+    // Unresolved coordinates without a benign UIA control
+    const unresolvedClick = {
+      action: "click",
+      x: 250,
+      y: 350,
+      targetName: "Next Tab",
+      thought: "Click next tab",
+    };
+    const unresolvedRes = evaluateActionSafety(
+      unresolvedClick,
+      { sensitiveContext: false, elements: [] },
+      { agentMode: "active" }
+    );
+    assert.equal(unresolvedRes.decision, "confirm");
+    assert.equal(unresolvedRes.reason, expectedReason);
+
+    // Safe UIA roles and known benign labels are allowed when resolved
+    for (const el of [
+      { id: 1, type: "Edit", name: "", x: 0, y: 0, width: 100, height: 24 },
+      { id: 2, type: "TabItem", name: "Inbox", x: 0, y: 0, width: 80, height: 24 },
+      { id: 3, type: "ScrollBar", name: "Vertical", x: 0, y: 0, width: 16, height: 200 },
+      { id: 4, type: "Button", name: "Cancel", x: 0, y: 0, width: 60, height: 24 },
+      { id: 5, type: "Button", name: "Back", x: 0, y: 0, width: 60, height: 24 },
+    ]) {
+      const obs = { sensitiveContext: false, elements: [el] };
+      const res = evaluateActionSafety(
+        { action: "click", elementId: el.id, x: 10, y: 10 },
+        obs,
+        { agentMode: "active" }
+      );
+      assert.equal(res.decision, "allow", `expected allow for ${el.type}:${el.name}`);
+    }
+
+    // Close is consequential even if on a Button
+    const closeBtnObs = {
+      sensitiveContext: false,
+      elements: [{ id: 6, type: "Button", name: "Close", x: 0, y: 0, width: 24, height: 24 }],
+    };
+    assert.equal(
+      evaluateActionSafety({ action: "click", elementId: 6 }, closeBtnObs, { agentMode: "active" })
+        .decision,
+      "confirm"
+    );
+
+    // Null/missing observation is blocked
+    assert.equal(
+      evaluateActionSafety({ action: "click", elementId: 1 }, null, { agentMode: "active" }).decision,
+      "block"
+    );
   });
 });

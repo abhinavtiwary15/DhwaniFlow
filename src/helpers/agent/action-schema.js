@@ -34,6 +34,19 @@ function validateAndResolveAction(rawAction, elements = []) {
   }
 
   const thought = typeof obj.thought === "string" ? obj.thought.slice(0, 400) : "";
+  const commonMeta = {
+    stepCompleted: Boolean(obj.stepCompleted),
+    expectedEffect:
+      typeof obj.expectedEffect === "string" ? obj.expectedEffect.trim().slice(0, 200) : "",
+    expectedProcessName:
+      typeof obj.expectedProcessName === "string"
+        ? obj.expectedProcessName.trim().toLowerCase().slice(0, 64)
+        : "",
+    expectedWindowTitle:
+      typeof obj.expectedWindowTitle === "string"
+        ? obj.expectedWindowTitle.trim().slice(0, 200)
+        : "",
+  };
 
   if (action === "click") {
     let x = obj.x;
@@ -80,6 +93,7 @@ function validateAndResolveAction(rawAction, elements = []) {
     return {
       action: "click",
       thought,
+      ...commonMeta,
       elementId: targetElement?.id ?? null,
       targetName: targetElement?.name || "",
       isPasswordTarget: Boolean(targetElement?.isPassword),
@@ -94,11 +108,21 @@ function validateAndResolveAction(rawAction, elements = []) {
     if (typeof obj.text !== "string" || !obj.text.length || obj.text.length > 4000) {
       throw new Error("Type action requires non-empty text <= 4000 chars");
     }
+    const editor = Number.isInteger(obj.elementId)
+      ? elements.find((element) => element.id === obj.elementId)
+      : null;
+    if (Number.isInteger(obj.elementId) && !editor) throw new Error("Requested editor was not observed");
     return {
       action: "type",
       thought,
+      ...commonMeta,
       text: obj.text,
       pressEnter: Boolean(obj.pressEnter),
+      ...(editor ? {
+        elementId: editor.id,
+        targetName: editor.name || "",
+        isPasswordTarget: Boolean(editor.isPassword),
+      } : {}),
     };
   }
 
@@ -108,38 +132,41 @@ function validateAndResolveAction(rawAction, elements = []) {
     }
     const keys = obj.keys.map((k) => String(k).trim().toLowerCase()).filter(Boolean);
     if (!keys.length) throw new Error("Hotkey keys cannot be empty");
-    return { action: "hotkey", thought, keys };
+    return { action: "hotkey", thought, ...commonMeta, keys };
   }
 
   if (action === "scroll") {
     const direction = obj.direction === "up" ? "up" : "down";
     const amount = Number.isInteger(obj.amount) ? Math.max(1, Math.min(10, obj.amount)) : 3;
-    return { action: "scroll", thought, direction, amount };
+    return { action: "scroll", thought, ...commonMeta, direction, amount };
   }
 
   if (action === "launch_app") {
     if (typeof obj.appName !== "string" || !obj.appName.trim() || obj.appName.length > 64) {
       throw new Error("launch_app requires a valid appName");
     }
-    return { action: "launch_app", thought, appName: obj.appName.trim().toLowerCase() };
+    return { action: "launch_app", thought, ...commonMeta, appName: obj.appName.trim().toLowerCase() };
   }
 
   if (action === "wait") {
     const ms = Number.isFinite(obj.ms) ? Math.max(100, Math.min(5000, Math.round(obj.ms))) : 1000;
-    return { action: "wait", thought, ms };
+    return { action: "wait", thought, ...commonMeta, ms };
   }
 
   if (action === "done") {
     return {
       action: "done",
       thought,
+      ...commonMeta,
       summary: typeof obj.summary === "string" ? obj.summary.slice(0, 500) : "Task completed.",
+      evidence: typeof obj.evidence === "string" ? obj.evidence.slice(0, 300) : "",
     };
   }
 
   return {
     action: "fail",
     thought,
+    ...commonMeta,
     reason: typeof obj.reason === "string" ? obj.reason.slice(0, 500) : "Task could not be completed.",
   };
 }

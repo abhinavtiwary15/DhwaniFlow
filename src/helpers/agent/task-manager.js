@@ -16,6 +16,8 @@ class AgentTaskManager {
         ? Math.floor(maxConcurrentBackground)
         : 3;
     this.tasks = new Map();
+    this.activePromises = new Map();
+    this.isResetting = false;
   }
 
   _countByMode(mode) {
@@ -37,13 +39,20 @@ class AgentTaskManager {
       runId: entry.runId,
       goal: entry.goal,
       executionMode: entry.executionMode,
+      targetWindow: entry.targetWindow || null,
       status: entry.status,
       step: entry.step,
+      actionId: entry.actionId,
+      requestId: entry.requestId,
       startedAt: entry.startedAt,
     }));
   }
 
   async startTask(options = {}) {
+    if (this.isResetting) {
+      return { status: "resetting", error: "App data reset in progress." };
+    }
+
     const executionMode = options.executionMode ?? "foreground";
     if (executionMode !== "foreground" && executionMode !== "background") {
       throw new Error(`Invalid executionMode: ${executionMode}`);
@@ -66,10 +75,19 @@ class AgentTaskManager {
     const runId = options.runId || crypto.randomUUID();
     const loop = new this.LoopClass(this.deps);
     const startedAt = Date.now();
+    const targetWindow =
+      executionMode === "background" && options.targetWindow && typeof options.targetWindow === "object"
+        ? {
+            hwnd: options.targetWindow.hwnd || "",
+            processName: options.targetWindow.processName || "",
+            windowTitle: options.targetWindow.windowTitle || "",
+          }
+        : null;
     const taskEntry = {
       runId,
       goal: options.goal || "",
       executionMode,
+      targetWindow,
       status: "starting",
       step: 0,
       startedAt,
@@ -80,6 +98,8 @@ class AgentTaskManager {
     const userOnUpdate = options.onUpdate;
     const wrappedOnUpdate = (payload) => {
       if (payload && typeof payload === "object") {
+        taskEntry.actionId = payload.actionId;
+        taskEntry.requestId = payload.requestId;
         if (typeof payload.status === "string") {
           taskEntry.status = payload.status;
         }
@@ -90,16 +110,35 @@ class AgentTaskManager {
       userOnUpdate?.(payload);
     };
 
-    try {
-      return await loop.run({
-        ...options,
-        runId,
-        executionMode,
-        onUpdate: wrappedOnUpdate,
-      });
-    } finally {
-      this.tasks.delete(runId);
-    }
+    const runPromise = (async () => {
+      try {
+        return await loop.run({
+          ...options,
+          runId,
+          executionMode,
+          ...(targetWindow ? { targetWindow } : {}),
+          onUpdate: wrappedOnUpdate,
+        });
+      } finally {
+        this.tasks.delete(runId);
+        this.activePromises.delete(runId);
+      }
+    })();
+
+    this.activePromises.set(runId, runPromise);
+    return await runPromise;
+  }
+
+  async beginResetAndDrain() {
+    this.isResetting = true;
+    this.cancelTask();
+    const pending = Array.from(this.activePromises.values());
+    await Promise.allSettled(pending);
+    return { drainedCount: pending.length };
+  }
+
+  endReset() {
+    this.isResetting = false;
   }
 
   cancelTask(runId) {
@@ -126,11 +165,11 @@ class AgentTaskManager {
   }
 
   confirmStep(approved, token = {}) {
-    const { runId, step } = token && typeof token === "object" ? token : {};
+    const { runId, step, actionId } = token && typeof token === "object" ? token : {};
     if (runId) {
       const entry = this.tasks.get(runId);
       if (!entry) return false;
-      return entry.loop.confirmStep(Boolean(approved), { runId, step });
+      return entry.loop.confirmStep(Boolean(approved), { runId, step, ...(actionId !== undefined ? { actionId } : {}) });
     }
 
     const pending = [];
@@ -147,11 +186,11 @@ class AgentTaskManager {
   }
 
   confirmCloudConsent(approved, token = {}) {
-    const { runId } = token && typeof token === "object" ? token : {};
+    const { runId, requestId } = token && typeof token === "object" ? token : {};
     if (runId) {
       const entry = this.tasks.get(runId);
       if (!entry) return false;
-      return entry.loop.confirmCloudConsent(Boolean(approved), { runId });
+      return entry.loop.confirmCloudConsent(Boolean(approved), { runId, ...(requestId !== undefined ? { requestId } : {}) });
     }
 
     const pending = [];

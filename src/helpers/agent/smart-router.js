@@ -22,6 +22,44 @@ function isLoopbackEndpoint(url) {
   }
 }
 
+function validateInferenceEndpoint(url, { allowInsecureTestCloud = false } = {}) {
+  if (typeof url !== "string" || !url.trim()) {
+    return { valid: false, isLoopback: false, reason: "Endpoint URL is empty." };
+  }
+  let parsed;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return { valid: false, isLoopback: false, reason: "Invalid endpoint URL." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { valid: false, isLoopback: false, reason: "Unsupported endpoint protocol." };
+  }
+  if (isLoopbackEndpoint(url)) {
+    return { valid: true, isLoopback: true, reason: "" };
+  }
+  const allowTestHttp =
+    process.env.NODE_ENV === "test" && allowInsecureTestCloud === true;
+  if (parsed.protocol !== "https:" && !allowTestHttp) {
+    return {
+      valid: false,
+      isLoopback: false,
+      reason: "Hosted cloud endpoints must use HTTPS.",
+    };
+  }
+  return { valid: true, isLoopback: false, reason: "" };
+}
+
+function isObservationBlocked(observation) {
+  return Boolean(
+    observation &&
+      (observation.sensitiveContext ||
+        observation.uiaUnavailable ||
+        observation.backgroundOccluded ||
+        observation.privacyRedacted)
+  );
+}
+
 /**
  * Resolves Tier 2 (local loopback VLM) vs Tier 3 (consented external cloud VLM).
  * Never authorizes external transmission unless cloudConsentGranted === true for the run.
@@ -37,7 +75,22 @@ function resolveInferenceTarget({
   cloudConsentGranted = false,
   runId = null,
   consentedRunId = null,
+  observation = null,
+  allowInsecureTestCloud = false,
 } = {}) {
+  if (isObservationBlocked(observation)) {
+    return {
+      tier: 0,
+      target: "blocked",
+      endpoint: "",
+      model: "",
+      apiKey: "",
+      allowCloud: false,
+      requiresConsent: false,
+      reason: "Sensitive context or unavailable UIA; inference blocked.",
+    };
+  }
+
   const cleanLocalEndpoint = typeof vlmEndpoint === "string" ? vlmEndpoint.trim() : "";
   const localIsLoopback = isLoopbackEndpoint(cleanLocalEndpoint);
   const hasValidLocal =
@@ -74,7 +127,24 @@ function resolveInferenceTarget({
       };
     }
 
-    const consentMatchesRun = consentedRunId != null ? consentedRunId === runId : true;
+    const endpointCheck = validateInferenceEndpoint(effectiveCloudEndpoint, {
+      allowInsecureTestCloud,
+    });
+    if (!endpointCheck.valid) {
+      return {
+        tier: 0,
+        target: "blocked",
+        endpoint: "",
+        model: "",
+        apiKey: "",
+        allowCloud: false,
+        requiresConsent: false,
+        reason: endpointCheck.reason,
+      };
+    }
+
+    const consentMatchesRun =
+      Boolean(runId) && (consentedRunId != null ? consentedRunId === runId : true);
     const hasConsent = cloudConsentGranted === true && consentMatchesRun;
 
     if (!hasConsent) {
@@ -135,8 +205,22 @@ function resolveInferenceTarget({
 function routeDecision({
   goal = "",
   agentMode = "active",
+  observation = null,
   ...inferenceOptions
 } = {}) {
+  if (isObservationBlocked(observation)) {
+    return {
+      tier: 0,
+      target: "blocked",
+      endpoint: "",
+      model: "",
+      apiKey: "",
+      allowCloud: false,
+      requiresConsent: false,
+      reason: "Sensitive context or unavailable UIA; inference blocked.",
+    };
+  }
+
   if (agentMode === "active" && typeof goal === "string" && goal.trim()) {
     const fastMatch = parseCommand(goal);
     if (
@@ -164,6 +248,7 @@ function routeDecision({
 
 module.exports = {
   isLoopbackEndpoint,
+  validateInferenceEndpoint,
   resolveInferenceTarget,
   routeDecision,
 };
