@@ -32,6 +32,10 @@ const {
   capturePrimaryScreen,
   resolveOcrHelperScript,
 } = require("../../../src/helpers/agent/screen-observer");
+const { SkydiveAgentLoop } = require("../../../src/helpers/agent/agent-loop");
+
+const VALID_BOUNDS = { x: 100, y: 100, width: 800, height: 600 };
+const VALID_DISPLAY_BOUNDS = { x: 0, y: 0, width: 1920, height: 1080 };
 
 function makeMockChild() {
   const child = new EventEmitter();
@@ -49,6 +53,9 @@ describe("screen-observer hybrid perception", () => {
       queryUia: async () => ({
         windowTitle: "Untitled - Notepad",
         processName: "notepad",
+        hwnd: 101,
+        windowBounds: VALID_BOUNDS,
+        displayBounds: { x: -1920, y: 0, width: 1920, height: 1080 },
         sensitiveContext: false,
         uiaUnavailable: false,
         elements: [{ id: 1, type: "Button", name: "File", isPassword: false, cx: 20, cy: 40 }],
@@ -267,6 +274,9 @@ describe("screen-observer hybrid perception", () => {
       queryUia: async () => ({
         windowTitle: "App",
         processName: "app",
+        hwnd: 101,
+        windowBounds: VALID_BOUNDS,
+        displayBounds: VALID_DISPLAY_BOUNDS,
         sensitiveContext: false,
         uiaUnavailable: false,
         elements: [],
@@ -289,6 +299,9 @@ describe("screen-observer hybrid perception", () => {
       queryUia: async () => ({
         windowTitle: "App",
         processName: "app",
+        hwnd: 101,
+        windowBounds: VALID_BOUNDS,
+        displayBounds: VALID_DISPLAY_BOUNDS,
         sensitiveContext: false,
         uiaUnavailable: false,
         elements: [],
@@ -320,6 +333,9 @@ describe("screen-observer hybrid perception", () => {
       queryUia: async () => ({
         windowTitle: "Rich UIA",
         processName: "app",
+        hwnd: 101,
+        windowBounds: VALID_BOUNDS,
+        displayBounds: VALID_DISPLAY_BOUNDS,
         sensitiveContext: false,
         uiaUnavailable: false,
         elements: fiveElements,
@@ -340,6 +356,9 @@ describe("screen-observer hybrid perception", () => {
       queryUia: async () => ({
         windowTitle: "Rich OCR",
         processName: "app",
+        hwnd: 101,
+        windowBounds: VALID_BOUNDS,
+        displayBounds: VALID_DISPLAY_BOUNDS,
         sensitiveContext: false,
         uiaUnavailable: false,
         elements: [],
@@ -360,6 +379,9 @@ describe("screen-observer hybrid perception", () => {
       queryUia: async () => ({
         windowTitle: "Forced",
         processName: "app",
+        hwnd: 101,
+        windowBounds: VALID_BOUNDS,
+        displayBounds: VALID_DISPLAY_BOUNDS,
         sensitiveContext: false,
         uiaUnavailable: false,
         elements: fiveElements,
@@ -498,6 +520,7 @@ describe("screen-observer hybrid perception", () => {
           windowTitle: "Target App",
           processName: "targetapp",
           hwnd: 4242,
+          windowBounds: { x: -1800, y: 100, width: 800, height: 600 },
           displayBounds: boundDisplay,
           sensitiveContext: false,
           uiaUnavailable: false,
@@ -547,6 +570,8 @@ describe("screen-observer hybrid perception", () => {
         windowTitle: "Target App",
         processName: "targetapp",
         hwnd: 4242,
+        windowBounds: VALID_BOUNDS,
+        displayBounds: VALID_DISPLAY_BOUNDS,
         sensitiveContext: false,
         uiaUnavailable: false,
         elements: [{ id: 1, type: "Button", name: "OK", cx: 10, cy: 10 }],
@@ -602,5 +627,183 @@ describe("screen-observer hybrid perception", () => {
     assert.ok(capturedArgs.includes("800"));
     assert.ok(capturedArgs.includes("-Height"));
     assert.ok(capturedArgs.includes("600"));
+  });
+
+  test("fails closed on missing/empty metadata (hwnd, processName, windowTitle, windowBounds, displayBounds) with 0 OCR/capture calls", async () => {
+    const incompleteCases = [
+      { windowTitle: "", processName: "app", hwnd: 1, windowBounds: VALID_BOUNDS, displayBounds: VALID_DISPLAY_BOUNDS },
+      { windowTitle: "App", processName: "", hwnd: 1, windowBounds: VALID_BOUNDS, displayBounds: VALID_DISPLAY_BOUNDS },
+      { windowTitle: "App", processName: "app", hwnd: null, windowBounds: VALID_BOUNDS, displayBounds: VALID_DISPLAY_BOUNDS },
+      { windowTitle: "App", processName: "app", hwnd: 1, windowBounds: null, displayBounds: VALID_DISPLAY_BOUNDS },
+      { windowTitle: "App", processName: "app", hwnd: 1, windowBounds: VALID_BOUNDS, displayBounds: null },
+    ];
+
+    for (const badUia of incompleteCases) {
+      let ocrCalls = 0;
+      let captureCalls = 0;
+      const obs = await observeScreen({
+        queryUia: async () => ({ ...badUia, sensitiveContext: false, uiaUnavailable: false, elements: [] }),
+        queryOcr: async () => {
+          ocrCalls += 1;
+          return { ocrAvailable: true, text: "leak", lines: ["leak"] };
+        },
+        captureScreen: async () => {
+          captureCalls += 1;
+          return { screenshotBase64: "leak", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+        },
+      });
+      assert.equal(obs.uiaUnavailable, true);
+      assert.equal(obs.sensitiveContext, true);
+      assert.equal(obs.privacyRedacted, true);
+      assert.equal(ocrCalls, 0);
+      assert.equal(captureCalls, 0);
+    }
+
+    const emptyWin32 = await queryWindowsUiaTree({
+      platform: "win32",
+      existsSyncFn: () => true,
+      spawnFn: () => {
+        const child = makeMockChild();
+        queueMicrotask(() => {
+          child.stdout.emit(
+            "data",
+            Buffer.from(JSON.stringify({ hwnd: "", processName: "", windowTitle: "", elements: [] }))
+          );
+          child.emit("close", 0);
+        });
+        return child;
+      },
+    });
+    assert.equal(emptyWin32.uiaUnavailable, true);
+    assert.equal(emptyWin32.sensitiveContext, true);
+  });
+
+  test("rechecks target identity after OCR-only reads and redacts on window switch", async () => {
+    let uiaCalls = 0;
+    let captureCalls = 0;
+    const obs = await observeScreen({
+      includeScreenshot: false,
+      queryUia: async () => {
+        uiaCalls += 1;
+        if (uiaCalls === 1) {
+          return {
+            windowTitle: "Editor",
+            processName: "editor",
+            hwnd: 500,
+            windowBounds: VALID_BOUNDS,
+            displayBounds: VALID_DISPLAY_BOUNDS,
+            sensitiveContext: false,
+            uiaUnavailable: false,
+            elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+          };
+        }
+        return {
+          windowTitle: "1Password",
+          processName: "1Password",
+          hwnd: 999,
+          windowBounds: VALID_BOUNDS,
+          displayBounds: VALID_DISPLAY_BOUNDS,
+          sensitiveContext: true,
+          uiaUnavailable: false,
+        };
+      },
+      queryOcr: async () => ({ ocrAvailable: true, text: "Secret OCR", lines: ["Secret OCR"] }),
+      captureScreen: async () => {
+        captureCalls += 1;
+        return { screenshotBase64: "leak", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+
+    assert.equal(uiaCalls, 2);
+    assert.equal(captureCalls, 0);
+    assert.equal(obs.privacyRedacted, true);
+    assert.equal(obs.sensitiveContext, true);
+    assert.equal(obs.ocrText, "");
+    assert.deepEqual(obs.ocrLines, []);
+    assert.deepEqual(obs.elements, []);
+    assert.equal(obs.screenshotBase64, "");
+  });
+
+  test("capturePrimaryScreen crops thumbnail to windowBounds relative to displayBounds", async () => {
+    const primaryDisplay = {
+      id: 101,
+      size: { width: 1920, height: 1080 },
+      bounds: { x: -1920, y: 0, width: 1920, height: 1080 },
+      scaleFactor: 1,
+    };
+    let croppedRect = null;
+    ipcFixture.electron.screen.getDisplayMatching = () => primaryDisplay;
+    ipcFixture.electron.desktopCapturer.getSources = async () => [
+      {
+        display_id: "101",
+        thumbnail: {
+          getSize: () => ({ width: 1280, height: 720 }),
+          crop: (rect) => {
+            croppedRect = rect;
+            return { toJPEG: () => Buffer.from("cropped-window") };
+          },
+          toJPEG: () => Buffer.from("full-screen"),
+        },
+      },
+    ];
+
+    const res = await capturePrimaryScreen({
+      displayBounds: { x: -1920, y: 0, width: 1920, height: 1080 },
+      windowBounds: { x: -1440, y: 270, width: 960, height: 540 },
+    });
+
+    assert.deepEqual(croppedRect, { x: 320, y: 180, width: 640, height: 360 });
+    assert.equal(res.screenshotBase64, Buffer.from("cropped-window").toString("base64"));
+  });
+
+  test("background occluded or zero-size window sets backgroundOccluded=true, redacts, and pauses SkydiveAgentLoop", async () => {
+    let ocrCalls = 0;
+    let captureCalls = 0;
+    const obsOccluded = await observeScreen({
+      executionMode: "background",
+      queryUia: async () => ({
+        windowTitle: "Minimized App",
+        processName: "notepad",
+        hwnd: 777,
+        occluded: true,
+        windowBounds: { x: 0, y: 0, width: 0, height: 0 },
+        displayBounds: VALID_DISPLAY_BOUNDS,
+        sensitiveContext: false,
+        uiaUnavailable: false,
+        elements: [{ id: 1, type: "Button", name: "Hidden", cx: 0, cy: 0 }],
+      }),
+      queryOcr: async () => {
+        ocrCalls += 1;
+        return { ocrAvailable: true, text: "Hidden", lines: ["Hidden"] };
+      },
+      captureScreen: async () => {
+        captureCalls += 1;
+        return { screenshotBase64: "leak", screenWidth: 1920, screenHeight: 1080, scaleFactor: 1 };
+      },
+    });
+
+    assert.equal(ocrCalls, 0);
+    assert.equal(captureCalls, 0);
+    assert.equal(obsOccluded.backgroundOccluded, true);
+    assert.equal(obsOccluded.uiaUnavailable, true);
+    assert.equal(obsOccluded.privacyRedacted, true);
+    assert.equal(obsOccluded.screenshotBase64, "");
+    assert.equal(obsOccluded.ocrText, "");
+
+    const loop = new SkydiveAgentLoop();
+    const updates = [];
+    const loopRes = await loop.run({
+      goal: "click save",
+      executionMode: "background",
+      targetWindow: { hwnd: 777, processName: "notepad", windowTitle: "Minimized App" },
+      vlmEndpoint: "http://127.0.0.1:11434",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => obsOccluded,
+      onUpdate: (u) => updates.push(u),
+    });
+
+    assert.equal(loopRes.status, "paused");
+    assert.equal(loopRes.reason, "background_occluded");
+    assert.ok(updates.some((u) => u.status === "paused" && u.reason === "background_occluded"));
   });
 });

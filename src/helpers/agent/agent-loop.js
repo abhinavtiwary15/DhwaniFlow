@@ -2,7 +2,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { app, screen } = require("electron");
-const { observeScreen } = require("./screen-observer");
+const { observeScreen, hwndEquals } = require("./screen-observer");
 const { planNextAction } = require("./vlm-client");
 const { evaluateActionSafety, evaluateCommandSafety } = require("./safety-policy");
 const { routeDecision, resolveInferenceTarget } = require("./smart-router");
@@ -19,6 +19,60 @@ const { commandHandler } = require("../commands/handler");
 
 const MUTATING_ACTIONS = new Set(["click", "type", "launch_app", "hotkey"]);
 const DEFAULT_CONFIRM_TIMEOUT_MS = 60000;
+const DEFAULT_CLOUD_CONSENT_TIMEOUT_MS = 60000;
+
+function getEndpointProvider(endpoint) {
+  try {
+    if (endpoint) {
+      return new URL(endpoint).hostname || "cloud";
+    }
+  } catch {}
+  return "cloud";
+}
+
+function getObservationDataScope(observation) {
+  const includesScreenshot = Boolean(observation?.screenshotBase64);
+  const includesOcr =
+    Boolean(observation?.ocrText) ||
+    (Array.isArray(observation?.ocrLines) && observation.ocrLines.length > 0);
+  const includesUia =
+    Array.isArray(observation?.elements) && observation.elements.length > 0;
+  return {
+    includesScreenshot,
+    includesOcr,
+    includesUia,
+  };
+}
+
+function isCloudConsentValid(
+  record,
+  {
+    runId,
+    endpoint,
+    provider,
+    targetHwnd,
+    targetProcessName,
+    requestedScope,
+    nowMs = Date.now(),
+  } = {}
+) {
+  if (!record || !runId || record.runId !== runId) return false;
+  if (!Number.isFinite(record.expiresAt) || nowMs >= record.expiresAt) return false;
+  if ((record.endpoint || "") !== (endpoint || "")) return false;
+  if ((record.provider || "") !== (provider || "")) return false;
+
+  if (!hwndEquals(record.targetHwnd, targetHwnd)) return false;
+  const recProc = String(record.targetProcessName || "").toLowerCase();
+  const curProc = String(targetProcessName || "").toLowerCase();
+  if (recProc !== curProc) return false;
+
+  const approved = record.approvedScope || {};
+  if (requestedScope?.includesScreenshot && !approved.includesScreenshot) return false;
+  if (requestedScope?.includesOcr && !approved.includesOcr) return false;
+  if (requestedScope?.includesUia && !approved.includesUia) return false;
+
+  return true;
+}
 
 function hasTargetWindowChanged(beforeObs, afterObs) {
   if (!beforeObs || !afterObs) return true;
@@ -465,6 +519,9 @@ class SkydiveAgentLoop {
     useCloudFallback = false,
     localAvailable = true,
     cloudConsentGranted = false,
+    cloudConsentTimeoutMs = DEFAULT_CLOUD_CONSENT_TIMEOUT_MS,
+    allowInsecureTestCloud = false,
+    now = Date.now,
     screenshotBudget = 8,
     selectiveVision = false,
     verifyAfterAction = true,
@@ -561,10 +618,14 @@ class SkydiveAgentLoop {
         mode === "background" && boundTarget?.hwnd
           ? {
               ...opts,
+              executionMode: mode,
               targetHwnd: boundTarget.hwnd,
               targetProcessName: boundTarget.processName,
             }
-          : opts;
+          : {
+              ...opts,
+              executionMode: mode,
+            };
       if (observe === observeScreen || observe.length > 0) {
         return observe(mergedOpts);
       }
@@ -604,6 +665,28 @@ class SkydiveAgentLoop {
           await persistSession("cancelled", { fastPath: true });
           emit({ status: "cancelled", message: "Stopped by user" });
           return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
+        }
+
+        if (fastObservation?.backgroundOccluded) {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, "background_occluded");
+          }
+          await persistSession("paused", { error: "background_occluded", fastPath: true });
+          emit({
+            status: "paused",
+            step: fastStep,
+            reason: "background_occluded",
+            message:
+              "Background target window is minimized, occluded, or unobservable; paused safely without falling back to full-screen capture.",
+          });
+          return {
+            status: "paused",
+            runId,
+            executionMode: mode,
+            reason: "background_occluded",
+            steps: history.length,
+            plan: taskPlan,
+          };
         }
 
         if (
@@ -782,7 +865,8 @@ class SkydiveAgentLoop {
         }
       }
 
-      let taskCloudConsent = Boolean(cloudConsentGranted);
+      void cloudConsentGranted;
+      let cloudConsentRecord = null;
       let isLocalAvailable = localAvailable !== false;
       let lastCursor = mode === "background" ? null : safeCursorPoint();
 
@@ -842,6 +926,28 @@ class SkydiveAgentLoop {
           return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
         }
 
+        if (observation?.backgroundOccluded) {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, "background_occluded");
+          }
+          await persistSession("paused", { error: "background_occluded" });
+          emit({
+            status: "paused",
+            step,
+            reason: "background_occluded",
+            message:
+              "Background target window is minimized, occluded, or unobservable; paused safely without falling back to full-screen capture.",
+          });
+          return {
+            status: "paused",
+            runId,
+            executionMode: mode,
+            reason: "background_occluded",
+            steps: history.length,
+            plan: taskPlan,
+          };
+        }
+
         if (
           observation?.sensitiveContext ||
           observation?.uiaUnavailable ||
@@ -868,48 +974,78 @@ class SkydiveAgentLoop {
         }
         bindTargetFromObservation(observation);
 
-        let target = resolveInferenceTarget({
-          vlmEndpoint,
-          vlmModel,
-          cloudEndpoint,
-          cloudApiKey,
-          cloudModel,
-          useCloudFallback,
-          localAvailable: isLocalAvailable,
-          cloudConsentGranted: taskCloudConsent,
-          runId,
-          consentedRunId: taskCloudConsent ? runId : null,
-          observation,
-        });
+        const requestedScope = getObservationDataScope(observation);
+        const obsTargetHwnd = observation?.hwnd ?? boundTarget?.hwnd ?? null;
+        const obsTargetProcessName =
+          observation?.processName || boundTarget?.processName || "";
+
+        const resolveTargetWithConsent = (
+          forceCloudFallback = false,
+          localAvail = isLocalAvailable
+        ) => {
+          const provisional = resolveInferenceTarget({
+            vlmEndpoint,
+            vlmModel,
+            cloudEndpoint,
+            cloudApiKey,
+            cloudModel,
+            useCloudFallback: forceCloudFallback || useCloudFallback,
+            localAvailable: localAvail,
+            cloudConsentGranted: false,
+            runId,
+            consentedRunId: null,
+            observation,
+            allowInsecureTestCloud,
+          });
+          if (provisional.tier !== 3) {
+            return provisional;
+          }
+          const provider = getEndpointProvider(provisional.endpoint);
+          const consentValid = isCloudConsentValid(cloudConsentRecord, {
+            runId,
+            endpoint: provisional.endpoint,
+            provider,
+            targetHwnd: obsTargetHwnd,
+            targetProcessName: obsTargetProcessName,
+            requestedScope,
+            nowMs: now(),
+          });
+          if (!consentValid) {
+            return provisional;
+          }
+          return resolveInferenceTarget({
+            vlmEndpoint,
+            vlmModel,
+            cloudEndpoint,
+            cloudApiKey,
+            cloudModel,
+            useCloudFallback: forceCloudFallback || useCloudFallback,
+            localAvailable: localAvail,
+            cloudConsentGranted: true,
+            runId,
+            consentedRunId: runId,
+            observation,
+            allowInsecureTestCloud,
+          });
+        };
+
+        let target = resolveTargetWithConsent(false, isLocalAvailable);
 
         const obtainCloudConsentIfNeeded = async () => {
           if (!target.requiresConsent) return true;
           const consentPromise = this._waitForCloudConsent(runId);
-          const includesScreenshot = Boolean(observation?.screenshotBase64);
-          const includesOcr =
-            Boolean(observation?.ocrText) ||
-            (Array.isArray(observation?.ocrLines) && observation.ocrLines.length > 0);
-          const includesUia =
-            Array.isArray(observation?.elements) && observation.elements.length > 0;
           const windowTitle = observation?.windowTitle || "";
-          let provider = "cloud";
-          try {
-            if (target.endpoint) {
-              provider = new URL(target.endpoint).hostname || "cloud";
-            }
-          } catch {
-            provider = "cloud";
-          }
+          const provider = getEndpointProvider(target.endpoint);
           emit({
             status: "cloud_consent_required",
             step,
             endpoint: target.endpoint,
             provider,
-            hasScreenshot: includesScreenshot,
+            targetHwnd: obsTargetHwnd,
+            targetProcessName: obsTargetProcessName,
+            hasScreenshot: requestedScope.includesScreenshot,
             dataScope: {
-              includesScreenshot,
-              includesOcr,
-              includesUia,
+              ...requestedScope,
               windowTitle,
             },
             message: "Cloud AI fallback requires explicit user consent before transmitting screen context.",
@@ -923,19 +1059,30 @@ class SkydiveAgentLoop {
             });
             return false;
           }
-          taskCloudConsent = true;
+          const grantedAt = now();
+          cloudConsentRecord = {
+            runId,
+            endpoint: target.endpoint,
+            provider,
+            targetHwnd: obsTargetHwnd,
+            targetProcessName: obsTargetProcessName,
+            approvedScope: { ...requestedScope },
+            grantedAt,
+            expiresAt: grantedAt + cloudConsentTimeoutMs,
+          };
           target = resolveInferenceTarget({
             vlmEndpoint,
             vlmModel,
             cloudEndpoint,
             cloudApiKey,
             cloudModel,
-            useCloudFallback,
+            useCloudFallback: useCloudFallback || !isLocalAvailable,
             localAvailable: isLocalAvailable,
             cloudConsentGranted: true,
             runId,
             consentedRunId: runId,
             observation,
+            allowInsecureTestCloud,
           });
           return true;
         };
@@ -946,6 +1093,15 @@ class SkydiveAgentLoop {
           }
           await persistSession("cancelled", { reason: "cloud_consent_declined" });
           return { status: "cancelled", runId, executionMode: mode, reason: "cloud_consent_declined", steps: history.length, plan: taskPlan };
+        }
+
+        if (target.target === "blocked") {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, target.reason || "blocked");
+          }
+          await persistSession("blocked", { error: target.reason || "blocked" });
+          emit({ status: "blocked", step, reason: target.reason, message: target.reason });
+          return { status: "blocked", runId, executionMode: mode, reason: target.reason, steps: history.length, plan: taskPlan };
         }
 
         if (target.target === "unavailable") {
@@ -975,24 +1131,13 @@ class SkydiveAgentLoop {
             model: target.model,
             apiKey: target.apiKey,
             allowCloud: target.allowCloud,
+            allowInsecureTestCloud,
             signal: controller.signal,
           });
         } catch (planErr) {
           if (target.tier === 2 && cloudEndpoint && !controller.signal.aborted) {
             isLocalAvailable = false;
-            target = resolveInferenceTarget({
-              vlmEndpoint,
-              vlmModel,
-              cloudEndpoint,
-              cloudApiKey,
-              cloudModel,
-              useCloudFallback: true,
-              localAvailable: false,
-              cloudConsentGranted: taskCloudConsent,
-              runId,
-              consentedRunId: taskCloudConsent ? runId : null,
-              observation,
-            });
+            target = resolveTargetWithConsent(true, false);
             if (!(await obtainCloudConsentIfNeeded())) {
               if (currentStep) {
                 taskPlan = failStep(taskPlan, currentStep.id, "cloud_consent_declined");
@@ -1016,6 +1161,7 @@ class SkydiveAgentLoop {
                 model: target.model,
                 apiKey: target.apiKey,
                 allowCloud: target.allowCloud,
+                allowInsecureTestCloud,
                 signal: controller.signal,
               });
             } else {

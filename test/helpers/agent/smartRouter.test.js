@@ -189,7 +189,7 @@ describe("privacy-first cloud boundary with controlled provider stub", () => {
     assert.equal(noConsent.requiresConsent, true);
 
     const missingRunId = resolveInferenceTarget({
-      vlmEndpoint: "http://192.168.1.44:11434",
+      vlmEndpoint: "https://192.168.1.44:11434",
       vlmModel: "qwen2.5vl:7b",
       cloudConsentGranted: true,
       runId: null,
@@ -353,6 +353,8 @@ describe("privacy-first cloud boundary with controlled provider stub", () => {
               windowTitle: "Editor",
               processName: "editor",
               hwnd: 1001,
+              windowBounds: { x: 0, y: 0, width: 800, height: 600 },
+              displayBounds: { x: 0, y: 0, width: 1920, height: 1080 },
               sensitiveContext: false,
               uiaUnavailable: false,
               elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
@@ -377,6 +379,229 @@ describe("privacy-first cloud boundary with controlled provider stub", () => {
       assert.equal(targetChangeRes.reason, "sensitive_context");
       assert.equal(requestCount, 0);
       assert.equal(bytesReceived, 0);
+    } finally {
+      global.fetch = originalFetch;
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  test("enforces HTTPS on non-loopback cloud endpoints unless NODE_ENV=test + allowInsecureTestCloud", async () => {
+    const blockedHttp = resolveInferenceTarget({
+      vlmEndpoint: "http://192.168.1.44:11434",
+      vlmModel: "gpt-4o",
+      cloudConsentGranted: true,
+      runId: "run-http",
+    });
+    assert.equal(blockedHttp.target, "blocked");
+    assert.equal(blockedHttp.allowCloud, false);
+
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "test";
+    try {
+      const allowedTestHttp = resolveInferenceTarget({
+        vlmEndpoint: "http://192.168.1.44:11434",
+        vlmModel: "gpt-4o",
+        cloudConsentGranted: true,
+        runId: "run-http",
+        consentedRunId: "run-http",
+        allowInsecureTestCloud: true,
+      });
+      assert.equal(allowedTestHttp.target, "cloud_vlm");
+      assert.equal(allowedTestHttp.allowCloud, true);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
+
+    await assert.rejects(
+      () =>
+        planNextAction({
+          goal: "finish",
+          observation: { windowTitle: "App", elements: [], screenWidth: 1280, screenHeight: 720 },
+          endpoint: "http://remote-cloud.example.com/v1",
+          model: "gpt-4o",
+          allowCloud: true,
+        }),
+      /HTTPS/i
+    );
+  });
+
+  test("controlled HTTP stub: 0 bytes on expired/stale/307-redirect, fresh consent on scope expansion, and inspects approved payload", async () => {
+    let requestCount = 0;
+    let lastRequestBody = null;
+    let redirectMode = false;
+
+    const server = http.createServer((req, res) => {
+      requestCount += 1;
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        if (redirectMode) {
+          res.writeHead(307, { Location: "https://evil-redirect.example.com/v1/chat/completions" });
+          res.end();
+          return;
+        }
+        lastRequestBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ action: "done", summary: "ok" }) } }],
+          })
+        );
+      });
+    });
+
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = server.address().port;
+    const originalFetch = global.fetch;
+    global.fetch = async (url, init = {}) => {
+      assert.equal(init.redirect, "error");
+      const targetUrl = String(url).replace("https://cloud-stub.example.com", `http://127.0.0.1:${port}`);
+      return originalFetch(targetUrl, init);
+    };
+
+    try {
+      // 1. 307 Redirect is rejected by fetch(..., { redirect: "error" })
+      redirectMode = true;
+      await assert.rejects(() =>
+        planNextAction({
+          goal: "finish",
+          observation: { windowTitle: "App", elements: [], screenWidth: 1280, screenHeight: 720 },
+          endpoint: "https://cloud-stub.example.com/v1",
+          model: "gpt-4o",
+          allowCloud: true,
+        })
+      );
+      assert.equal(requestCount, 1);
+      redirectMode = false;
+      requestCount = 0;
+
+      // 2. Scope expansion (no screenshot -> screenshot) + expired consent -> fresh consent requested; approved payload inspected
+      let nowMs = 10000;
+      let planCalls = 0;
+      const consentPrompts = [];
+      const loop = new SkydiveAgentLoop();
+      const res = await loop.run({
+        goal: "save file",
+        agentMode: "tutor",
+        verifyAfterAction: false,
+        vlmEndpoint: "https://cloud-stub.example.com/v1",
+        vlmModel: "gpt-4o",
+        cloudConsentTimeoutMs: 5000,
+        now: () => nowMs,
+        observe: async () => {
+          if (planCalls === 0) {
+            return {
+              windowTitle: "Editor",
+              processName: "editor",
+              hwnd: 1001,
+              sensitiveContext: false,
+              uiaUnavailable: false,
+              elements: [{ id: 1, type: "Button", name: "File", cx: 10, cy: 10 }],
+              ocrText: "",
+              ocrLines: [],
+              screenshotBase64: "",
+              screenWidth: 1280,
+              screenHeight: 720,
+            };
+          }
+          if (planCalls === 1) {
+            // Scope expands to include screenshot!
+            return {
+              windowTitle: "Editor",
+              processName: "editor",
+              hwnd: 1001,
+              sensitiveContext: false,
+              uiaUnavailable: false,
+              elements: [{ id: 1, type: "Button", name: "Save", cx: 20, cy: 20 }],
+              ocrText: "Save",
+              ocrLines: ["Save"],
+              screenshotBase64: "c3ludGhldGljLXBuZw==",
+              screenWidth: 1280,
+              screenHeight: 720,
+            };
+          }
+          // Step 3: Consent expired (advance clock past 5000ms)
+          nowMs += 6000;
+          return {
+            windowTitle: "Editor",
+            processName: "editor",
+            hwnd: 1001,
+            sensitiveContext: false,
+            uiaUnavailable: false,
+            elements: [{ id: 1, type: "Button", name: "Save", cx: 20, cy: 20 }],
+            ocrText: "Save",
+            ocrLines: ["Save"],
+            screenshotBase64: "c3ludGhldGljLXBuZw==",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        },
+        plan: async (args) => {
+          planCalls += 1;
+          await planNextAction(args);
+          return { action: "wait", ms: 1, thought: "next" };
+        },
+        onUpdate: (u) => {
+          if (u.status === "cloud_consent_required") {
+            consentPrompts.push(u);
+            // Approve step 1 & step 2, decline step 3 (expired)
+            loop.confirmCloudConsent(consentPrompts.length < 3, { runId: u.runId });
+          }
+        },
+      });
+
+      assert.equal(consentPrompts.length, 3);
+      assert.equal(consentPrompts[0].dataScope.includesScreenshot, false);
+      assert.equal(consentPrompts[1].dataScope.includesScreenshot, true);
+      assert.equal(consentPrompts[2].targetHwnd, 1001);
+      assert.equal(consentPrompts[2].targetProcessName, "editor");
+      assert.equal(res.status, "cancelled");
+      assert.equal(res.reason, "cloud_consent_declined");
+      assert.equal(requestCount, 2);
+      assert.equal(lastRequestBody.model, "gpt-4o");
+      assert.ok(JSON.stringify(lastRequestBody).includes("c3ludGhldGljLXBuZw=="));
+
+      // 3. Stale targetHwnd / targetProcessName triggers fresh consent -> declined -> 0 requests
+      requestCount = 0;
+      let staleStep = 0;
+      const stalePrompts = [];
+      const staleLoop = new SkydiveAgentLoop();
+      const staleRes = await staleLoop.run({
+        goal: "click save",
+        agentMode: "tutor",
+        verifyAfterAction: false,
+        vlmEndpoint: "https://cloud-stub.example.com/v1",
+        vlmModel: "gpt-4o",
+        observe: async () => {
+          staleStep += 1;
+          return {
+            windowTitle: staleStep === 1 ? "Editor" : "Other App",
+            processName: staleStep === 1 ? "editor" : "otherapp",
+            hwnd: staleStep === 1 ? 1001 : 2002,
+            sensitiveContext: false,
+            uiaUnavailable: false,
+            elements: [{ id: 1, type: "Button", name: "Save", cx: 10, cy: 10 }],
+            ocrText: "",
+            ocrLines: [],
+            screenshotBase64: "",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        },
+        plan: async (args) => {
+          await planNextAction(args);
+          return { action: "wait", ms: 1, thought: "next" };
+        },
+        onUpdate: (u) => {
+          if (u.status === "cloud_consent_required") {
+            stalePrompts.push(u);
+            staleLoop.confirmCloudConsent(stalePrompts.length === 1, { runId: u.runId });
+          }
+        },
+      });
+      assert.equal(stalePrompts.length, 2);
+      assert.equal(staleRes.status, "cancelled");
+      assert.equal(requestCount, 1);
     } finally {
       global.fetch = originalFetch;
       await new Promise((resolve) => server.close(resolve));

@@ -1,5 +1,5 @@
 const { validateAndResolveAction } = require("./action-schema");
-const { isLoopbackEndpoint } = require("./smart-router");
+const { isLoopbackEndpoint, validateInferenceEndpoint } = require("./smart-router");
 
 function formatElementsSummary(elements = []) {
   if (!elements.length) return "No interactive UIA elements detected.";
@@ -47,6 +47,7 @@ async function planNextAction({
   model,
   apiKey = "",
   allowCloud = false,
+  allowInsecureTestCloud = false,
   timeoutMs = 30000,
   signal,
 }) {
@@ -60,6 +61,10 @@ async function planNextAction({
     throw new Error(
       "Local-first policy requires loopback VLM endpoint (127.0.0.1, localhost, or [::1]) unless cloud consent is granted"
     );
+  }
+  const endpointCheck = validateInferenceEndpoint(url, { allowInsecureTestCloud });
+  if (!endpointCheck.valid) {
+    throw new Error(endpointCheck.reason || "Invalid VLM endpoint URL");
   }
 
   const ocrText =
@@ -107,6 +112,7 @@ async function planNextAction({
     const res = await fetch(url, {
       method: "POST",
       headers,
+      redirect: "error",
       body: JSON.stringify({
         model,
         temperature: 0.1,

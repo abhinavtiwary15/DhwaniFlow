@@ -22,11 +22,40 @@ function isLoopbackEndpoint(url) {
   }
 }
 
+function validateInferenceEndpoint(url, { allowInsecureTestCloud = false } = {}) {
+  if (typeof url !== "string" || !url.trim()) {
+    return { valid: false, isLoopback: false, reason: "Endpoint URL is empty." };
+  }
+  let parsed;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    return { valid: false, isLoopback: false, reason: "Invalid endpoint URL." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { valid: false, isLoopback: false, reason: "Unsupported endpoint protocol." };
+  }
+  if (isLoopbackEndpoint(url)) {
+    return { valid: true, isLoopback: true, reason: "" };
+  }
+  const allowTestHttp =
+    process.env.NODE_ENV === "test" && allowInsecureTestCloud === true;
+  if (parsed.protocol !== "https:" && !allowTestHttp) {
+    return {
+      valid: false,
+      isLoopback: false,
+      reason: "Hosted cloud endpoints must use HTTPS.",
+    };
+  }
+  return { valid: true, isLoopback: false, reason: "" };
+}
+
 function isObservationBlocked(observation) {
   return Boolean(
     observation &&
       (observation.sensitiveContext ||
         observation.uiaUnavailable ||
+        observation.backgroundOccluded ||
         observation.privacyRedacted)
   );
 }
@@ -47,6 +76,7 @@ function resolveInferenceTarget({
   runId = null,
   consentedRunId = null,
   observation = null,
+  allowInsecureTestCloud = false,
 } = {}) {
   if (isObservationBlocked(observation)) {
     return {
@@ -94,6 +124,22 @@ function resolveInferenceTarget({
         apiKey: cloudApiKey || "",
         allowCloud: false,
         requiresConsent: false,
+      };
+    }
+
+    const endpointCheck = validateInferenceEndpoint(effectiveCloudEndpoint, {
+      allowInsecureTestCloud,
+    });
+    if (!endpointCheck.valid) {
+      return {
+        tier: 0,
+        target: "blocked",
+        endpoint: "",
+        model: "",
+        apiKey: "",
+        allowCloud: false,
+        requiresConsent: false,
+        reason: endpointCheck.reason,
       };
     }
 
@@ -202,6 +248,7 @@ function routeDecision({
 
 module.exports = {
   isLoopbackEndpoint,
+  validateInferenceEndpoint,
   resolveInferenceTarget,
   routeDecision,
 };

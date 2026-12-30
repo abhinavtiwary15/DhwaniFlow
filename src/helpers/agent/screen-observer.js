@@ -146,34 +146,72 @@ function queryWindowsUiaTree({
     existsSyncFn,
     spawnFn,
     onError: failClosed,
-    onSuccess: (parsed) => ({
-      windowTitle: String(parsed.windowTitle || ""),
-      processName: String(parsed.processName || ""),
-      hwnd: parsed.hwnd ?? null,
-      windowBounds: parsed.windowBounds ?? null,
-      sensitiveContext: Boolean(parsed.sensitiveContext),
-      uiaUnavailable: false,
-      elements: Array.isArray(parsed.elements) ? parsed.elements : [],
-    }),
+    onSuccess: (parsed) => {
+      const hwnd =
+        parsed.hwnd != null && String(parsed.hwnd).trim() !== "" ? parsed.hwnd : null;
+      const processName = String(parsed.processName || "").trim();
+      const windowTitle = String(parsed.windowTitle || "").trim();
+      const rawWindowBounds = hasBoundsRect(parsed.windowBounds);
+      const displayBounds = normalizeBounds(parsed.displayBounds);
+      const occluded = Boolean(parsed.occluded);
+      const scaleFactor =
+        Number.isFinite(Number(parsed.scaleFactor)) && Number(parsed.scaleFactor) > 0
+          ? Number(parsed.scaleFactor)
+          : 1;
+
+      if (
+        parsed.uiaUnavailable ||
+        !hwnd ||
+        !processName ||
+        !windowTitle ||
+        !rawWindowBounds ||
+        !displayBounds
+      ) {
+        return failClosed();
+      }
+
+      return {
+        windowTitle,
+        processName,
+        hwnd,
+        windowBounds: rawWindowBounds,
+        displayBounds,
+        scaleFactor,
+        occluded,
+        sensitiveContext: Boolean(parsed.sensitiveContext),
+        uiaUnavailable: false,
+        elements: Array.isArray(parsed.elements) ? parsed.elements : [],
+      };
+    },
   });
 }
 
-function normalizeBounds(bounds) {
+function hasBoundsRect(bounds) {
   if (!bounds || typeof bounds !== "object") return null;
   const x = Number(bounds.x);
   const y = Number(bounds.y);
   const width = Number(bounds.width);
   const height = Number(bounds.height);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height)
+  ) {
     return null;
   }
-  if (width <= 0 || height <= 0) return null;
   return {
     x: Math.round(x),
     y: Math.round(y),
     width: Math.round(width),
     height: Math.round(height),
   };
+}
+
+function normalizeBounds(bounds) {
+  const rect = hasBoundsRect(bounds);
+  if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+  return rect;
 }
 
 function queryWindowsOcr({
@@ -259,8 +297,10 @@ async function capturePrimaryScreen({
   maxWidth = 1280,
   maxHeight = 720,
   displayBounds: targetDisplayBounds = null,
+  windowBounds: targetWindowBounds = null,
 } = {}) {
   const { display, displaySize, displayBounds, scaleFactor } = getTargetDisplayInfo(targetDisplayBounds);
+  const normWinBounds = normalizeBounds(targetWindowBounds);
   const targetWidth = Math.min(maxWidth, displaySize.width);
   const targetHeight = Math.min(maxHeight, displaySize.height);
 
@@ -281,20 +321,65 @@ async function capturePrimaryScreen({
       screenHeight: displaySize.height,
       scaleFactor,
       displayBounds,
+      windowBounds: normWinBounds,
     };
   }
-  const jpegBuffer = primary.thumbnail.toJPEG(75);
+
+  let thumbnailToEncode = primary.thumbnail;
+  if (normWinBounds) {
+    const relX = normWinBounds.x - displayBounds.x;
+    const relY = normWinBounds.y - displayBounds.y;
+    const clampedX = Math.max(0, Math.min(displayBounds.width, relX));
+    const clampedY = Math.max(0, Math.min(displayBounds.height, relY));
+    const clampedRight = Math.max(0, Math.min(displayBounds.width, relX + normWinBounds.width));
+    const clampedBottom = Math.max(0, Math.min(displayBounds.height, relY + normWinBounds.height));
+    const clampedW = clampedRight - clampedX;
+    const clampedH = clampedBottom - clampedY;
+    if (clampedW <= 0 || clampedH <= 0) {
+      return {
+        screenshotBase64: "",
+        screenWidth: displaySize.width,
+        screenHeight: displaySize.height,
+        scaleFactor,
+        displayBounds,
+        windowBounds: normWinBounds,
+      };
+    }
+    if (typeof primary.thumbnail.crop === "function") {
+      const thumbSize =
+        typeof primary.thumbnail.getSize === "function"
+          ? primary.thumbnail.getSize()
+          : { width: targetWidth, height: targetHeight };
+      const scaleX = thumbSize.width / displayBounds.width;
+      const scaleY = thumbSize.height / displayBounds.height;
+      const cropX = Math.max(0, Math.min(thumbSize.width - 1, Math.floor(clampedX * scaleX)));
+      const cropY = Math.max(0, Math.min(thumbSize.height - 1, Math.floor(clampedY * scaleY)));
+      const cropW = Math.max(1, Math.min(thumbSize.width - cropX, Math.round(clampedW * scaleX)));
+      const cropH = Math.max(1, Math.min(thumbSize.height - cropY, Math.round(clampedH * scaleY)));
+      thumbnailToEncode = primary.thumbnail.crop({
+        x: cropX,
+        y: cropY,
+        width: cropW,
+        height: cropH,
+      });
+    }
+  }
+
+  const jpegBuffer = thumbnailToEncode.toJPEG(75);
   return {
     screenshotBase64: jpegBuffer.toString("base64"),
     screenWidth: displaySize.width,
     screenHeight: displaySize.height,
     scaleFactor,
     displayBounds,
+    windowBounds: normWinBounds,
   };
 }
 
 function buildRedactedObservation({
   uiaUnavailable = false,
+  sensitiveContext = true,
+  backgroundOccluded = false,
   screenshotSkippedReason = "sensitive_context",
   fallbackDisplay = null,
 } = {}) {
@@ -304,8 +389,9 @@ function buildRedactedObservation({
     windowTitle: "",
     processName: "",
     hwnd: null,
-    sensitiveContext: true,
+    sensitiveContext: Boolean(sensitiveContext),
     uiaUnavailable: Boolean(uiaUnavailable),
+    backgroundOccluded: Boolean(backgroundOccluded),
     privacyRedacted: true,
     elements: [],
     ocrText: "",
@@ -317,6 +403,7 @@ function buildRedactedObservation({
     screenHeight: displayInfo.displaySize.height,
     scaleFactor: displayInfo.scaleFactor,
     displayBounds: displayInfo.displayBounds,
+    windowBounds: null,
   };
 }
 
@@ -340,6 +427,8 @@ async function observeScreen({
   screenshotBudgetRemaining = Infinity,
   targetHwnd = null,
   targetProcessName = null,
+  executionMode = "foreground",
+  validateTargetIdentity = true,
   queryUia = queryWindowsUiaTree,
   recheckUia = null,
   queryOcr = queryWindowsOcr,
@@ -348,8 +437,44 @@ async function observeScreen({
   // Privacy-first: always inspect UIA foreground context BEFORE OCR or screen capture.
   const uia = await queryUia(targetHwnd != null ? { targetHwnd } : undefined);
 
+  const isRealWin32 = queryUia === queryWindowsUiaTree && process.platform === "win32";
   const uiaUnavailable = Boolean(uia?.uiaUnavailable);
   const sensitiveContext = Boolean(uia?.sensitiveContext) || uiaUnavailable;
+
+  const rawWinBounds = hasBoundsRect(uia?.windowBounds);
+  const isZeroOrNegativeWindowBounds =
+    rawWinBounds && (rawWinBounds.width <= 0 || rawWinBounds.height <= 0);
+  if (
+    executionMode === "background" &&
+    (Boolean(uia?.occluded) || isZeroOrNegativeWindowBounds)
+  ) {
+    return buildRedactedObservation({
+      uiaUnavailable: true,
+      sensitiveContext: Boolean(uia?.sensitiveContext),
+      backgroundOccluded: true,
+      screenshotSkippedReason: "background_occluded",
+    });
+  }
+
+  if (!sensitiveContext && (validateTargetIdentity !== false || isRealWin32)) {
+    const hasValidIdentity =
+      uia?.hwnd != null &&
+      String(uia.hwnd).trim() !== "" &&
+      typeof uia?.processName === "string" &&
+      uia.processName.trim() !== "" &&
+      typeof uia?.windowTitle === "string" &&
+      uia.windowTitle.trim() !== "" &&
+      normalizeBounds(uia?.windowBounds) !== null &&
+      normalizeBounds(uia?.displayBounds) !== null;
+    if (!hasValidIdentity) {
+      return buildRedactedObservation({
+        uiaUnavailable: true,
+        sensitiveContext: true,
+        screenshotSkippedReason: "uia_unavailable",
+      });
+    }
+  }
+
   const initialTargetMismatch =
     (targetHwnd != null && uia?.hwnd != null && !hwndEquals(uia.hwnd, targetHwnd)) ||
     (targetProcessName &&
@@ -363,13 +488,17 @@ async function observeScreen({
     });
   }
 
-  const targetDisplay = getTargetDisplayInfo(uia?.displayBounds || null);
+  const normWindowBounds = normalizeBounds(uia?.windowBounds);
+  const normDisplayBounds = normalizeBounds(uia?.displayBounds);
+  const targetDisplay = getTargetDisplayInfo(normDisplayBounds || null);
+  const effectiveDisplayBounds = normDisplayBounds || targetDisplay.displayBounds;
   const targetBinding = {
     hwnd: uia?.hwnd ?? targetHwnd ?? null,
     processName: uia?.processName || "",
     windowTitle: uia?.windowTitle || "",
-    displayBounds: uia?.displayBounds || targetDisplay.displayBounds,
-    windowBounds: uia?.windowBounds || null,
+    displayBounds: effectiveDisplayBounds,
+    windowBounds: normWindowBounds,
+    cropBounds: normWindowBounds || effectiveDisplayBounds,
   };
 
   const ocr = await queryOcr(targetBinding);
@@ -401,8 +530,7 @@ async function observeScreen({
     }
   }
 
-  const recheckFn =
-    typeof recheckUia === "function" ? recheckUia : screenData ? queryUia : null;
+  const recheckFn = typeof recheckUia === "function" ? recheckUia : queryUia;
   if (recheckFn) {
     const afterUia = await recheckFn(targetHwnd != null ? { targetHwnd } : undefined);
     const afterUnavailable = Boolean(afterUia?.uiaUnavailable);
@@ -431,6 +559,7 @@ async function observeScreen({
     hwnd: targetBinding.hwnd,
     sensitiveContext: false,
     uiaUnavailable: false,
+    backgroundOccluded: false,
     privacyRedacted: false,
     elements,
     ocrText,
@@ -440,12 +569,14 @@ async function observeScreen({
     screenshotSkippedReason,
     screenWidth: screenData?.screenWidth ?? fallbackDisplay.displaySize.width,
     screenHeight: screenData?.screenHeight ?? fallbackDisplay.displaySize.height,
-    scaleFactor: screenData?.scaleFactor ?? fallbackDisplay.scaleFactor,
+    scaleFactor: screenData?.scaleFactor ?? uia?.scaleFactor ?? fallbackDisplay.scaleFactor,
     displayBounds: screenData?.displayBounds ?? fallbackDisplay.displayBounds,
+    windowBounds: screenData?.windowBounds ?? targetBinding.windowBounds,
   };
 }
 
 module.exports = {
+  hwndEquals,
   resolveUiaHelperScript,
   resolveOcrHelperScript,
   queryWindowsUiaTree,
