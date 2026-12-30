@@ -91,11 +91,11 @@ describe("SkydiveAgentLoop", () => {
       plan: async ({ history }) => {
         stepCalls += 1;
         if (stepCalls === 1) {
-          return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left", stepCompleted: true };
+          return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left", stepCompleted: true, expectedEffect: "Editor - Saved" };
         }
         if (stepCalls === 2) {
           capturedHistory = history.slice();
-          return { action: "click", elementId: 1, targetName: "Finish", x: 50, y: 60, button: "left", stepCompleted: true };
+          return { action: "click", elementId: 1, targetName: "Finish", x: 50, y: 60, button: "left", stepCompleted: true, expectedEffect: "Editor - Finished" };
         }
         capturedHistory = history.slice();
         return { action: "done", summary: "Saved file" };
@@ -240,7 +240,7 @@ describe("SkydiveAgentLoop", () => {
         processName: "notepad",
         sensitiveContext: false,
         elements: [],
-        ocrText: typedDone ? "hello" : "",
+        ocrText: typedDone ? "Message submitted" : "",
         screenshotBase64: "",
         screenWidth: 1280,
         screenHeight: 720,
@@ -248,7 +248,7 @@ describe("SkydiveAgentLoop", () => {
       plan: async () => {
         stepCalls += 1;
         if (stepCalls === 1) {
-          return { action: "type", text: "hello", pressEnter: true };
+          return { action: "type", text: "hello", pressEnter: true, expectedEffect: "Message submitted" };
         }
         return { action: "done", summary: "Typed" };
       },
@@ -402,7 +402,7 @@ describe("SkydiveAgentLoop", () => {
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
       observe: async () => ({
-        windowTitle: executedActions.includes("launch_app") ? "Untitled - Notepad" : "Desktop",
+        windowTitle: executedActions.includes("type") ? "Message submitted - Notepad" : executedActions.includes("click") ? "Editor focused - Notepad" : executedActions.includes("launch_app") ? "Untitled - Notepad" : "Desktop",
         processName: executedActions.includes("launch_app") ? "notepad" : "explorer",
         sensitiveContext: false,
         elements: !executedActions.includes("launch_app")
@@ -418,10 +418,10 @@ describe("SkydiveAgentLoop", () => {
           return { action: "launch_app", appName: "notepad" };
         }
         if (stepCalls === 2) {
-          return { action: "click", elementId: 1, targetName: "Text Editor", x: 400, y: 300, button: "left" };
+          return { action: "click", elementId: 1, targetName: "Text Editor", x: 400, y: 300, button: "left", expectedEffect: "Editor focused" };
         }
         if (stepCalls === 3) {
-          return { action: "type", text: "Hello team, build is green.", pressEnter: true };
+          return { action: "type", text: "Hello team, build is green.", pressEnter: true, expectedEffect: "Message submitted" };
         }
         return { action: "done", summary: "Drafted and submitted message in Notepad" };
       },
@@ -490,10 +490,10 @@ describe("SkydiveAgentLoop", () => {
         plan: async () => {
           planCalls += 1;
           if (planCalls === 1) {
-            return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left", stepCompleted: true };
+            return { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left", stepCompleted: true, expectedEffect: "Window-1" };
           }
           if (planCalls === 2) {
-            return { action: "click", elementId: 1, targetName: "Close", x: 50, y: 60, button: "left", stepCompleted: true };
+            return { action: "click", elementId: 1, targetName: "Close", x: 50, y: 60, button: "left", stepCompleted: true, expectedEffect: "Window-2" };
           }
           return { action: "done", summary: "Completed both steps" };
         },
@@ -558,7 +558,7 @@ describe("SkydiveAgentLoop", () => {
       plan: async () => {
         stepCalls += 1;
         if (stepCalls === 1) {
-          return { action: "click", elementId: 1, targetName: "Ok", x: 10, y: 20, button: "left" };
+          return { action: "click", elementId: 1, targetName: "Ok", x: 10, y: 20, button: "left", expectedEffect: "Win-2" };
         }
         return { action: "done", summary: "Done" };
       },
@@ -610,11 +610,11 @@ describe("SkydiveAgentLoop", () => {
       plan: async ({ history }) => {
         stepCalls += 1;
         if (stepCalls === 1) {
-          return { action: "click", elementId: 1, targetName: "Submit", x: 50, y: 60, button: "left" };
+          return { action: "click", elementId: 1, targetName: "Submit", x: 50, y: 60, button: "left", expectedEffect: "Submitted Window" };
         }
         if (stepCalls === 2) {
           secondPlanHistory = history.slice();
-          return { action: "click", elementId: 1, targetName: "Submit", x: 50, y: 60, button: "left" };
+          return { action: "click", elementId: 1, targetName: "Submit", x: 50, y: 60, button: "left", expectedEffect: "Submitted Window" };
         }
         return { action: "done", summary: "Recovered" };
       },
@@ -1602,5 +1602,44 @@ describe("SkydiveAgentLoop", () => {
       execResult: { success: true },
     });
     assert.equal(scrollWithDelta.verificationStatus, "verified");
+  });
+
+  test("requires new text for typing, a distinct submission result, and reconciliation of partial dispatch", () => {
+    const { verifyPostActionEffect } = require("../../../src/helpers/agent/agent-loop");
+    const before = {
+      hwnd: "100", processName: "editor", windowTitle: "Draft",
+      ocrText: "Existing draft", elements: [{ id: 1, value: "Old value" }],
+    };
+    const check = (action, after, execResult = { success: true }) =>
+      verifyPostActionEffect({ action, execResult, beforeObservation: before, afterObservation: after }).verificationStatus;
+    const submit = { action: "type", text: "Existing draft", pressEnter: true, expectedEffect: "Message sent" };
+    assert.equal(check(submit, before), "unknown");
+    assert.equal(check(submit, { ...before, windowTitle: "Message sent" }), "verified");
+    assert.equal(check(submit, before, { success: false, dispatched: true }), "unknown");
+    assert.equal(check({ action: "type", text: "New draft" }, {
+      ...before, elements: [{ id: 1, value: "Unrelated new value" }],
+    }), "no_effect");
+  });
+
+  test("an unanswered cloud prompt expires and a mismatched request ID cannot approve it", async () => {
+    const loop = new SkydiveAgentLoop();
+    let prompted = false;
+    const result = await loop.run({
+      goal: "Inspect the fixture editor",
+      agentMode: "tutor",
+      vlmEndpoint: "https://fixture.invalid/v1",
+      vlmModel: "fixture",
+      cloudConsentTimeoutMs: 25,
+      observe: async () => ({ hwnd: "42", processName: "fixture", windowTitle: "Editor" }),
+      plan: async () => assert.fail("Unapproved cloud request reached planning"),
+      onUpdate: (event) => {
+        if (event.status !== "cloud_consent_required") return;
+        prompted = true;
+        assert.ok(event.requestId);
+        assert.equal(loop.confirmCloudConsent(true, { runId: event.runId, requestId: "old" }), false);
+      },
+    });
+    assert.equal(prompted, true);
+    assert.equal(result.status, "cancelled");
   });
 });
