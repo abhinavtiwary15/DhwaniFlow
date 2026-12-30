@@ -225,12 +225,12 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
       plan: async () => {
         stepCalls += 1;
         if (stepCalls === 1) {
-          return { action: "type", text: "hello", pressEnter: true };
+          return { action: "type", text: "hello", pressEnter: true, expectedEffect: "Message submitted" };
         }
         return { action: "done", summary: "confirmed" };
       },
       execute: async (act) => {
-        typedSingle = act.text || "";
+        typedSingle = act.text ? "Message submitted" : "";
         return { success: true };
       },
       onUpdate: (u) => {
@@ -262,12 +262,12 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
         plan: async () => {
           incStep();
           if (getStep() === 1) {
-            return { action: "type", text: goal, pressEnter: true };
+            return { action: "type", text: goal, pressEnter: true, expectedEffect: "Message submitted" };
           }
           return { action: "done", summary: goal };
         },
         execute: async (act) => {
-          typedText = act.text || "";
+          typedText = act.text ? "Message submitted" : "";
           return { success: true };
         },
         onUpdate: (u) => {
@@ -356,7 +356,7 @@ describe("AgentTaskManager & Phase 4 Multi-Task Execution", () => {
         observe: async () => makeSimpleObservation(savedDone ? "Saved Document" : "Test Window"),
         plan: async ({ history }) =>
           history.length === 0
-            ? { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left" }
+            ? { action: "click", elementId: 1, targetName: "Save", x: 50, y: 60, button: "left", expectedEffect: "Saved Document" }
             : { action: "done", summary: "bg completed" },
         execute: async (_act, _sig, obs) => {
           observedInExecute = obs;
