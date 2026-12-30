@@ -8,6 +8,7 @@ const {
   systemPreferences,
 } = require("electron");
 const fs = require("node:fs/promises");
+const path = require("node:path");
 const { trustedIpc, validateSender } = require("./ipc-security");
 const {
   validateSetting,
@@ -18,7 +19,11 @@ const {
 const { broadcastToWindows } = require("./windowBroadcast");
 const { registerSttIpc, handleCancel } = require("./stt/stt-ipc");
 const { registerAgentIpc } = require("./agent/agent-ipc");
-const { clearTaskSessions } = require("./agent/task-store");
+const {
+  clearTaskSessions,
+  lockTaskStoreForReset,
+  unlockTaskStoreForReset,
+} = require("./agent/task-store");
 const { commandHandler } = require("./commands/handler");
 const { getCommandKeyterms } = require("./commands");
 const debugLogger = require("./debugLogger");
@@ -413,6 +418,7 @@ class IPCHandlers {
       windowManager: wm,
       clipboardManager: this.clipboardManager,
     });
+    this.agentCloudKeyStore = registeredAgentTaskManager.cloudKeyStore || null;
     if (!this.agentTaskManager) {
       this.agentTaskManager = this.taskManager || registeredAgentTaskManager;
     }
@@ -563,10 +569,19 @@ class IPCHandlers {
     commandHandler.cancelPending();
     commandHandler.clearHistory();
     await handleCancel(event);
-    await this.agentTaskManager?.cancelTask?.();
-    clearTaskSessions();
     app.isResettingData = true;
     try {
+      await this.agentTaskManager?.beginResetAndDrain?.();
+      lockTaskStoreForReset();
+      await this.agentTaskManager?.clearCloudKey?.();
+      await this.agentCloudKeyStore?.clearCloudApiKey?.();
+      const userDataPath = typeof app.getPath === "function" ? app.getPath("userData") : null;
+      if (userDataPath) {
+        await fs.unlink(path.join(userDataPath, "cloud-key.enc")).catch((err) => {
+          if (err?.code !== "ENOENT") throw err;
+        });
+      }
+      clearTaskSessions();
       const windows = BrowserWindow.getAllWindows(),
         sessions = new Set(windows.map((win) => win.webContents.session));
       for (const win of windows) win.destroy();
@@ -586,6 +601,8 @@ class IPCHandlers {
         success: true,
       };
     } finally {
+      this.agentTaskManager?.endReset?.();
+      unlockTaskStoreForReset();
       app.isResettingData = false;
     }
   }

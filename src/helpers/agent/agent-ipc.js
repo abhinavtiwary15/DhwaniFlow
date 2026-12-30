@@ -131,9 +131,32 @@ function createCloudKeyStore({ databaseManager } = {}) {
     return "";
   }
 
+  function clearCloudApiKey() {
+    memoryTestKey = "";
+
+    if (databaseManager && typeof databaseManager.setEncryptedSecret === "function") {
+      databaseManager.setEncryptedSecret(CLOUD_KEY_SECRET_NAME, "");
+    }
+    if (databaseManager && typeof databaseManager.deleteEncryptedSecret === "function") {
+      databaseManager.deleteEncryptedSecret(CLOUD_KEY_SECRET_NAME);
+    }
+
+    const filePath = getKeyFilePath();
+    if (filePath) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch (error) {
+        if (error?.code !== "ENOENT") throw error;
+      }
+    }
+
+    return true;
+  }
+
   return {
     setKey,
     getKey,
+    clearCloudApiKey,
     isConfigured: () => Boolean(getKey()),
   };
 }
@@ -146,6 +169,8 @@ function registerAgentIpc({
 } = {}) {
   const taskManager = new AgentTaskManager({ clipboardManager });
   const cloudKeyStore = createCloudKeyStore({ databaseManager });
+  taskManager.clearCloudKey = () => cloudKeyStore.clearCloudApiKey();
+  taskManager.cloudKeyStore = cloudKeyStore;
 
   ipcMain.handle("agent:discover-models", async (event) => {
     validateSender(event);
@@ -344,4 +369,5 @@ function registerAgentIpc({
 
 module.exports = {
   registerAgentIpc,
+  createCloudKeyStore,
 };

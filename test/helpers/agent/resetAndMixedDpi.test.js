@@ -126,6 +126,7 @@ const DevServerManager = require("../../../src/helpers/devServerManager");
 const WindowManager = require("../../../src/helpers/windowManager");
 const { observeScreen } = require("../../../src/helpers/agent/screen-observer");
 const { AgentTaskManager } = require("../../../src/helpers/agent/task-manager");
+const { createCloudKeyStore } = require("../../../src/helpers/agent/agent-ipc");
 const {
   saveTaskSession,
   listTaskSessions,
@@ -215,6 +216,140 @@ describe("clear-app-data agent task cancellation and session reset", () => {
       const stored = JSON.parse(fs.readFileSync(resolveTaskStorePath(), "utf8"));
       assert.deepEqual(stored.sessions, []);
     } finally {
+      delete process.env.DHWANIFLOW_AGENT_TASKS_FILE;
+    }
+  });
+
+  test("end-to-end clear-app-data drains active VLM plan(), rejects new runs, deletes cloud-key.enc, and clears persisted tasks", async () => {
+    const tasksFile = path.join(ipcFixture.profile, "agent-tasks-e2e.json");
+    process.env.DHWANIFLOW_AGENT_TASKS_FILE = tasksFile;
+    const origSafeStorage = ipcFixture.electron.safeStorage;
+    const userDataDir = ipcFixture.electron.app.getPath("userData");
+    const cloudKeyPath = path.join(userDataDir, "cloud-key.enc");
+
+    ipcFixture.electron.safeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: (str) => Buffer.from(`enc:${str}`, "utf8"),
+      decryptString: (buf) => {
+        const raw = buf.toString("utf8");
+        return raw.startsWith("enc:") ? raw.slice(4) : raw;
+      },
+    };
+
+    try {
+      if (fs.existsSync(cloudKeyPath)) {
+        fs.unlinkSync(cloudKeyPath);
+      }
+
+      saveTaskSession({
+        runId: "run-persisted-before-reset",
+        goal: "Persisted session before reset",
+        status: "done",
+        updatedAt: Date.now(),
+      });
+      assert.equal(listTaskSessions().length, 1);
+
+      const mockWindowManager = {
+        hotkeyManager: { unregisterAll: () => {} },
+        setActivationModeCache: async () => {},
+        setFloatingIconAutoHide: () => {},
+        setPanelStartPosition: () => {},
+        createMainWindow: async () => {},
+        initializeHotkey: async () => {},
+        createControlPanelWindow: async () => {},
+      };
+      const mockDatabaseManager = {
+        getSetting: (_key, fallback) => fallback,
+        resetLocalData: () => {},
+      };
+      const mockEnvironmentManager = {
+        clearAllPersistedData: async () => {},
+        getActivationMode: () => "tap",
+      };
+
+      ipcFixture.electron.dialog.showMessageBox = async () => ({ response: 0 });
+      ipcFixture.electron.BrowserWindow.getAllWindows = () => [];
+
+      const handlers = new IPCHandlers({
+        windowManager: mockWindowManager,
+        databaseManager: mockDatabaseManager,
+        environmentManager: mockEnvironmentManager,
+        clipboardManager: {},
+      });
+
+      let resolvePlanStarted;
+      const planStarted = new Promise((resolve) => {
+        resolvePlanStarted = resolve;
+      });
+      let planResolvedAfterAbort = false;
+
+      handlers.agentTaskManager.deps.observe = async () => ({
+        windowTitle: "Test App",
+        processName: "test.exe",
+        hwnd: "123",
+        windowBounds: { x: 0, y: 0, width: 800, height: 600 },
+        displayBounds: PRIMARY_DISPLAY.bounds,
+        elements: [{ id: 1, name: "Button" }],
+        screenshotBase64: "",
+      });
+
+      handlers.agentTaskManager.deps.plan = async ({ signal }) => {
+        resolvePlanStarted();
+        return await new Promise((resolve) => {
+          const finishLate = () => {
+            setTimeout(() => {
+              planResolvedAfterAbort = true;
+              resolve({ action: "done", message: "Late done after abort" });
+            }, 15);
+          };
+          if (signal?.aborted) {
+            finishLate();
+            return;
+          }
+          signal?.addEventListener("abort", finishLate, { once: true });
+        });
+      };
+
+      const setCloudKeyHandler = ipcFixture.handlers.get("agent:set-cloud-key");
+      const getCloudKeyStatusHandler = ipcFixture.handlers.get("agent:get-cloud-key-status");
+      const agentRunHandler = ipcFixture.handlers.get("agent:run");
+      const clearHandler = ipcFixture.handlers.get("clear-app-data");
+
+      const setKeyRes = await setCloudKeyHandler(ipcFixture.event, "sk-synthetic-reset-key");
+      assert.deepEqual(setKeyRes, { ok: true, configured: true });
+      assert.equal(fs.existsSync(cloudKeyPath), true);
+      assert.deepEqual(await getCloudKeyStatusHandler(ipcFixture.event), { configured: true });
+
+      const activeRunPromise = agentRunHandler(ipcFixture.event, "Blocked VLM task");
+      await planStarted;
+
+      const clearPromise = clearHandler(ipcFixture.event);
+      await new Promise((r) => setTimeout(r, 5));
+
+      const rejectedDuringReset = await agentRunHandler(ipcFixture.event, "New task during reset");
+      assert.equal(rejectedDuringReset.status, "resetting");
+
+      const clearRes = await clearPromise;
+      assert.deepEqual(clearRes, { success: true });
+      assert.equal(planResolvedAfterAbort, true);
+
+      const activeRunRes = await activeRunPromise;
+      assert.equal(activeRunRes.status, "cancelled");
+
+      assert.equal(fs.existsSync(cloudKeyPath), false);
+      assert.deepEqual(await getCloudKeyStatusHandler(ipcFixture.event), { configured: false });
+      assert.deepEqual(listTaskSessions(), []);
+
+      // Simulate app restart by re-instantiating createCloudKeyStore and reading task store
+      const restartedKeyStore = createCloudKeyStore({});
+      assert.equal(restartedKeyStore.isConfigured(), false);
+      assert.equal(restartedKeyStore.getKey(), "");
+      assert.deepEqual(listTaskSessions(), []);
+    } finally {
+      ipcFixture.electron.safeStorage = origSafeStorage;
+      if (fs.existsSync(cloudKeyPath)) {
+        fs.unlinkSync(cloudKeyPath);
+      }
       delete process.env.DHWANIFLOW_AGENT_TASKS_FILE;
     }
   });

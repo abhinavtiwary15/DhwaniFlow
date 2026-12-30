@@ -3,6 +3,15 @@ const path = require("node:path");
 
 const MAX_SESSIONS = 50;
 const STORE_VERSION = 1;
+let resetBarrier = false;
+
+function lockTaskStoreForReset() {
+  resetBarrier = true;
+}
+
+function unlockTaskStoreForReset() {
+  resetBarrier = false;
+}
 
 function getElectronApp() {
   try {
@@ -95,6 +104,9 @@ function writeSessionsAtomic(storePath, sessions) {
  * @returns {object}
  */
 function saveTaskSession(session) {
+  if (resetBarrier) {
+    return null;
+  }
   if (!session || typeof session !== "object" || !session.runId) {
     throw new Error("Task session must be an object with a non-empty runId");
   }
@@ -152,4 +164,6 @@ module.exports = {
   getTaskSession,
   listTaskSessions,
   clearTaskSessions,
+  lockTaskStoreForReset,
+  unlockTaskStoreForReset,
 };

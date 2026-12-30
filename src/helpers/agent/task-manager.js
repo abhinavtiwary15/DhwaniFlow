@@ -16,6 +16,8 @@ class AgentTaskManager {
         ? Math.floor(maxConcurrentBackground)
         : 3;
     this.tasks = new Map();
+    this.activePromises = new Map();
+    this.isResetting = false;
   }
 
   _countByMode(mode) {
@@ -45,6 +47,10 @@ class AgentTaskManager {
   }
 
   async startTask(options = {}) {
+    if (this.isResetting) {
+      return { status: "resetting", error: "App data reset in progress." };
+    }
+
     const executionMode = options.executionMode ?? "foreground";
     if (executionMode !== "foreground" && executionMode !== "background") {
       throw new Error(`Invalid executionMode: ${executionMode}`);
@@ -100,17 +106,35 @@ class AgentTaskManager {
       userOnUpdate?.(payload);
     };
 
-    try {
-      return await loop.run({
-        ...options,
-        runId,
-        executionMode,
-        ...(targetWindow ? { targetWindow } : {}),
-        onUpdate: wrappedOnUpdate,
-      });
-    } finally {
-      this.tasks.delete(runId);
-    }
+    const runPromise = (async () => {
+      try {
+        return await loop.run({
+          ...options,
+          runId,
+          executionMode,
+          ...(targetWindow ? { targetWindow } : {}),
+          onUpdate: wrappedOnUpdate,
+        });
+      } finally {
+        this.tasks.delete(runId);
+        this.activePromises.delete(runId);
+      }
+    })();
+
+    this.activePromises.set(runId, runPromise);
+    return await runPromise;
+  }
+
+  async beginResetAndDrain() {
+    this.isResetting = true;
+    this.cancelTask();
+    const pending = Array.from(this.activePromises.values());
+    await Promise.allSettled(pending);
+    return { drainedCount: pending.length };
+  }
+
+  endReset() {
+    this.isResetting = false;
   }
 
   cancelTask(runId) {

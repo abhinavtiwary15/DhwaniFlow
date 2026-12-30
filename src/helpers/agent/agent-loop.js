@@ -812,8 +812,8 @@ class SkydiveAgentLoop {
     maxRecoveryAttempts = 2,
     confirmTimeoutMs = DEFAULT_CONFIRM_TIMEOUT_MS,
     onUpdate,
-    observe = observeScreen,
-    plan = planNextAction,
+    observe = this.deps?.observe || observeScreen,
+    plan = this.deps?.plan || planNextAction,
     execute,
   }) {
     if (this.activeRun) {
@@ -872,8 +872,11 @@ class SkydiveAgentLoop {
     };
 
     const persistSession = async (status, extra = {}) => {
+      if (controller.signal.aborted && status !== "cancelled") {
+        return null;
+      }
       try {
-        await saveTaskSession({
+        return await saveTaskSession({
           runId,
           goal,
           agentMode,
@@ -888,7 +891,9 @@ class SkydiveAgentLoop {
           updatedAt: Date.now(),
           ...extra,
         });
-      } catch {}
+      } catch {
+        return null;
+      }
     };
 
     const abortIfCancelled = async () => {
