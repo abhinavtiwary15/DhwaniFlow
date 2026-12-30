@@ -14,6 +14,7 @@ param(
     [string]$Hwnd = "",
     [int]$ElementId = 0,
     [string]$ElementName = "",
+    [string]$ControlId = "",
     [int]$X = 0,
     [int]$Y = 0,
     [ValidateSet("left", "right", "double")]
@@ -27,6 +28,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$script:hasDispatched = $false
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -121,19 +123,25 @@ public class DhwaniFlowBgWin32 {
         return list;
     }
 
-    public static IntPtr FindChildEditHwnd(IntPtr parent) {
+    [DllImport("user32.dll")]
+    public static extern int GetWindowLong(IntPtr hWnd, int index);
+
+    public static IntPtr FindUniqueChildEditHwnd(IntPtr parent) {
         IntPtr found = IntPtr.Zero;
+        int matches = 0;
         EnumChildWindows(parent, (hWnd, lParam) => {
             var cls = new StringBuilder(128);
             GetClassName(hWnd, cls, cls.Capacity);
             string name = cls.ToString();
             if (name.IndexOf("EDIT", StringComparison.OrdinalIgnoreCase) >= 0) {
+                matches++;
                 found = hWnd;
-                return false;
             }
             return true;
         }, IntPtr.Zero);
-        return found;
+        const int GWL_STYLE = -16, ES_PASSWORD = 0x20;
+        return matches == 1 && (GetWindowLong(found, GWL_STYLE) & ES_PASSWORD) == 0
+            ? found : IntPtr.Zero;
     }
 
     public static string GetControlText(IntPtr hWnd) {
@@ -155,13 +163,17 @@ function Write-JsonResult {
         [string]$ErrorMessage = "",
         [string]$TextValue = $null,
         [string]$WindowTitleValue = $null,
-        [string]$ProcessNameValue = $null
+        [string]$ProcessNameValue = $null,
+        [string]$ControlIdValue = "",
+        [bool]$Dispatched = $script:hasDispatched
     )
     $result = @{
         success = $Success
         method = $Method
         hwnd = $HwndValue
         error = $ErrorMessage
+        dispatched = $Dispatched
+        controlId = $ControlIdValue
     }
     if ($null -ne $TextValue) {
         $result.text = $TextValue
@@ -189,6 +201,7 @@ function Invoke-CheckedPostMessage {
         $errCode = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
         Write-JsonResult -Success $false -Method "win32:PostMessage" -HwndValue $HwndString -ErrorMessage "PostMessage failed (msg=0x$($Msg.ToString('X')), win32Error=$errCode)"
     }
+    $script:hasDispatched = $true
 }
 
 function Get-ProcessNameForHwnd {
@@ -303,7 +316,7 @@ function Find-UiaElement {
     $found = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $searchCond)
 
     $idx = 1
-    $nameFallback = $null
+    $match = $null
     foreach ($el in $found) {
         try {
             $cur = $el.Current
@@ -312,24 +325,17 @@ function Find-UiaElement {
             if ([double]::IsInfinity($rect.Width) -or [double]::IsInfinity($rect.Height) -or $rect.Width -le 1 -or $rect.Height -le 1) {
                 continue
             }
-            if ($TargetId -gt 0 -and $idx -eq $TargetId) {
-                return $el
-            }
-            if (-not [string]::IsNullOrWhiteSpace($TargetName) -and $cur.Name) {
-                $trimmed = $cur.Name.Trim()
-                if ($trimmed -eq $TargetName) {
-                    return $el
-                }
-                if (-not $nameFallback -and $trimmed.IndexOf($TargetName, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    $nameFallback = $el
-                }
+            $idMatches = $TargetId -le 0 -or $idx -eq $TargetId
+            $nameMatches = [string]::IsNullOrWhiteSpace($TargetName) -or ([string]$cur.Name).Trim() -eq $TargetName
+            if ($idMatches -and $nameMatches) {
+                if ($match) { return $null }
+                $match = $el
             }
             $idx++
         } catch {}
     }
 
-    if ($nameFallback) { return $nameFallback }
-    return $null
+    return $match
 }
 
 function Resolve-PostTarget {
@@ -424,6 +430,7 @@ if ($Action -eq "type") {
     }
 
     $targetEl = $null
+    $nativeEditor = [IntPtr]::Zero
     if ($root) {
         $editTypes = @(
             [System.Windows.Automation.ControlType]::Edit,
@@ -433,7 +440,13 @@ if ($Action -eq "type") {
             $targetEl = Find-UiaElement -Root $root -TargetId $ElementId -TargetName $ElementName -ControlTypes $editTypes
         }
         if (-not $targetEl) {
-            $targetEl = Find-UiaElement -Root $root -TargetId 1 -TargetName "" -ControlTypes $editTypes
+            if ($ElementId -gt 0 -or $ElementName) {
+                Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "Requested editor unavailable"
+            }
+            $targetEl = Find-UiaElement -Root $root -TargetId 0 -TargetName "" -ControlTypes $editTypes
+        }
+        if ($targetEl -and $ControlId -and ($targetEl.GetRuntimeId() -join ":") -ne $ControlId) {
+            Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "Editor identity changed"
         }
         if ($targetEl) {
             if ($targetEl.Current.IsPassword) {
@@ -443,6 +456,7 @@ if ($Action -eq "type") {
             if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePat)) {
                 if (-not $valuePat.Current.IsReadOnly) {
                     $valuePat.SetValue($Text)
+                    $script:hasDispatched = $true
                     if ($PressEnter) {
                         $nativeHandle = [IntPtr]$targetEl.Current.NativeWindowHandle
                         $enterTarget = if ($nativeHandle -ne [IntPtr]::Zero) { $nativeHandle } else { $targetHwnd }
@@ -455,7 +469,14 @@ if ($Action -eq "type") {
         }
     }
 
-    $charTarget = $targetHwnd
+    if (-not $targetEl -and $ElementId -le 0 -and -not $ElementName) {
+        $nativeEditor = [DhwaniFlowBgWin32]::FindUniqueChildEditHwnd($targetHwnd)
+    }
+    if (-not $targetEl -and ($nativeEditor -eq [IntPtr]::Zero -or
+            ($ControlId -and ("hwnd:{0:X}" -f $nativeEditor.ToInt64()) -ne $ControlId))) {
+        Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "No unique editor is available"
+    }
+    $charTarget = $nativeEditor
     if ($targetEl) {
         try {
             $nativeHandle = [IntPtr]$targetEl.Current.NativeWindowHandle
@@ -463,11 +484,9 @@ if ($Action -eq "type") {
                 $charTarget = $nativeHandle
             }
         } catch {}
-    } else {
-        $childEdit = [DhwaniFlowBgWin32]::FindChildEditHwnd($targetHwnd)
-        if ($childEdit -ne [IntPtr]::Zero) {
-            $charTarget = $childEdit
-        }
+    }
+    if ($charTarget -eq [IntPtr]::Zero) {
+        Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "Editor has no verified native input handle"
     }
     foreach ($ch in $Text.ToCharArray()) {
         Invoke-CheckedPostMessage -TargetHwnd $charTarget -Msg ([DhwaniFlowBgWin32]::WM_CHAR) -WParam ([IntPtr][int]$ch) -LParam ([IntPtr]1) -HwndString $hwndString
@@ -532,6 +551,7 @@ if ($Action -eq "hotkey") {
 if ($Action -eq "readback") {
     $winTitle = Get-WindowTitleForHwnd -WindowHandle $targetHwnd
     $readbackText = ""
+    $readbackControlId = ""
     if ($root) {
         $editTypes = @(
             [System.Windows.Automation.ControlType]::Edit,
@@ -542,12 +562,16 @@ if ($Action -eq "readback") {
             $targetEl = Find-UiaElement -Root $root -TargetId $ElementId -TargetName $ElementName -ControlTypes $editTypes
         }
         if (-not $targetEl) {
-            $targetEl = Find-UiaElement -Root $root -TargetId 1 -TargetName "" -ControlTypes $editTypes
+            if ($ElementId -gt 0 -or $ElementName) {
+                Write-JsonResult -Success $false -Method "validation" -HwndValue $hwndString -ErrorMessage "Requested readback control unavailable"
+            }
+            $targetEl = Find-UiaElement -Root $root -TargetId 0 -TargetName "" -ControlTypes $editTypes
         }
         if ($targetEl) {
             if ($targetEl.Current.IsPassword) {
                 $readbackText = "[PASSWORD]"
             } else {
+                $readbackControlId = $targetEl.GetRuntimeId() -join ":"
                 $valuePat = $null
                 $textPat = $null
                 if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePat)) {
@@ -556,14 +580,16 @@ if ($Action -eq "readback") {
                     $readbackText = [string]$textPat.DocumentRange.GetText(-1)
                 }
             }
-        } else {
-            $childEdit = [DhwaniFlowBgWin32]::FindChildEditHwnd($targetHwnd)
-            if ($childEdit -ne [IntPtr]::Zero) {
-                $readbackText = [DhwaniFlowBgWin32]::GetControlText($childEdit)
-            }
         }
     }
-    Write-JsonResult -Success $true -Method "uia:Readback" -HwndValue $hwndString -TextValue $readbackText -WindowTitleValue $winTitle -ProcessNameValue $resolvedProc
+    if (-not $readbackControlId -and -not $targetEl -and $ElementId -le 0 -and -not $ElementName) {
+        $nativeEditor = [DhwaniFlowBgWin32]::FindUniqueChildEditHwnd($targetHwnd)
+        if ($nativeEditor -ne [IntPtr]::Zero) {
+            $readbackControlId = "hwnd:{0:X}" -f $nativeEditor.ToInt64()
+            $readbackText = [DhwaniFlowBgWin32]::GetControlText($nativeEditor)
+        }
+    }
+    Write-JsonResult -Success $true -Method "uia:Readback" -HwndValue $hwndString -TextValue $readbackText -WindowTitleValue $winTitle -ProcessNameValue $resolvedProc -ControlIdValue $readbackControlId
 }
 
 Write-JsonResult -Success $false -Method "none" -HwndValue $hwndString -ErrorMessage "Unsupported action"
