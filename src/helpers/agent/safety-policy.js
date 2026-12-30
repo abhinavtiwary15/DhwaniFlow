@@ -31,8 +31,37 @@ const SAFE_COMMANDS = new Set([
   "show_desktop",
 ]);
 
+const BENIGN_CLICK_ROLES = new Set([
+  "edit",
+  "document",
+  "tabitem",
+  "scrollbar",
+  "treeitem",
+  "combobox",
+  "listitem",
+]);
+
+const BENIGN_CLICK_LABELS = new Set([
+  "back",
+  "next",
+  "previous",
+  "prev",
+  "cancel",
+  "expand",
+  "collapse",
+  "minimize",
+  "maximize",
+  "restore",
+  "next tab",
+  "previous tab",
+  "prev tab",
+]);
+
+const UNVERIFIED_CLICK_REASON =
+  "Action effect on target control cannot be verified as non-mutating; confirm before clicking.";
+
 function isBlockedObservation(observation) {
-  return Boolean(observation?.sensitiveContext || observation?.uiaUnavailable);
+  return Boolean(!observation || observation.sensitiveContext || observation.uiaUnavailable);
 }
 
 function isDestructiveHotkey(keys = []) {
@@ -43,16 +72,75 @@ function isDestructiveHotkey(keys = []) {
   );
 }
 
-function findMatchedElement(action, observation) {
-  if (!action || action.elementId === undefined || action.elementId === null) {
-    return null;
+function getElementBounds(el) {
+  if (!el || typeof el !== "object") return null;
+  const src = el.bounds || el.rect || el;
+  const x = Number(src.x);
+  const y = Number(src.y);
+  const width = Number(src.width);
+  const height = Number(src.height);
+  if (
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(width) &&
+    Number.isFinite(height) &&
+    width > 0 &&
+    height > 0
+  ) {
+    return { x, y, width, height };
   }
-  const elements = Array.isArray(observation?.elements) ? observation.elements : [];
-  return elements.find((el) => el && el.id === action.elementId) || null;
+  return null;
 }
 
-function findConsequentialClickKeyword(action, observation) {
-  const matchedElement = findMatchedElement(action, observation);
+function pointInElement(el, px, py) {
+  const bounds = getElementBounds(el);
+  if (bounds) {
+    return (
+      px >= bounds.x &&
+      px <= bounds.x + bounds.width &&
+      py >= bounds.y &&
+      py <= bounds.y + bounds.height
+    );
+  }
+  const cx = Number(el?.cx);
+  const cy = Number(el?.cy);
+  if (Number.isFinite(cx) && Number.isFinite(cy)) {
+    return Math.abs(px - cx) <= 4 && Math.abs(py - cy) <= 4;
+  }
+  return false;
+}
+
+function resolveTargetControl(action, observation) {
+  if (!action || typeof action !== "object") return null;
+  const elements = Array.isArray(observation?.elements) ? observation.elements : [];
+  if (elements.length === 0) return null;
+
+  if (action.elementId !== undefined && action.elementId !== null) {
+    return elements.find((el) => el && el.id === action.elementId) || null;
+  }
+
+  const px = Number(action.x);
+  const py = Number(action.y);
+  if (Number.isFinite(px) && Number.isFinite(py)) {
+    const byCoords = elements.find((el) => el && pointInElement(el, px, py));
+    if (byCoords) return byCoords;
+  }
+
+  if (typeof action.targetName === "string" && action.targetName.trim()) {
+    const target = action.targetName.trim().toLowerCase();
+    return (
+      elements.find((el) => {
+        if (!el) return false;
+        const name = String(el.name ?? el.label ?? "").trim().toLowerCase();
+        return name.length > 0 && name === target;
+      }) || null
+    );
+  }
+
+  return null;
+}
+
+function findConsequentialClickKeyword(action, matchedElement) {
   const candidates = [
     action?.targetName,
     action?.thought,
@@ -67,6 +155,60 @@ function findConsequentialClickKeyword(action, observation) {
     }
   }
   return null;
+}
+
+function classifyClickEffect(action, observation) {
+  if (action.isPasswordTarget) {
+    return {
+      required: true,
+      reason: "Target element is a password field. Confirm before interacting.",
+    };
+  }
+
+  const matchedElement = resolveTargetControl(action, observation);
+  const keyword = findConsequentialClickKeyword(action, matchedElement);
+  if (keyword) {
+    return {
+      required: true,
+      reason: `Consequential click action ("${keyword}") requires confirmation.`,
+    };
+  }
+
+  if (!matchedElement) {
+    return {
+      required: true,
+      reason: UNVERIFIED_CLICK_REASON,
+    };
+  }
+
+  const role = String(
+    matchedElement.type || matchedElement.controlType || matchedElement.role || ""
+  )
+    .trim()
+    .toLowerCase();
+
+  if (matchedElement.isPassword || role === "password" || role === "passwordbox") {
+    return {
+      required: true,
+      reason: "Target element is a password field. Confirm before interacting.",
+    };
+  }
+
+  if (BENIGN_CLICK_ROLES.has(role)) {
+    return { required: false, reason: "" };
+  }
+
+  const controlLabel = String(matchedElement.name ?? matchedElement.label ?? "")
+    .trim()
+    .toLowerCase();
+  if (controlLabel && BENIGN_CLICK_LABELS.has(controlLabel)) {
+    return { required: false, reason: "" };
+  }
+
+  return {
+    required: true,
+    reason: UNVERIFIED_CLICK_REASON,
+  };
 }
 
 function classifyConsequentialEffect(subject, observation) {
@@ -103,20 +245,7 @@ function classifyConsequentialEffect(subject, observation) {
   }
 
   if (subject.action === "click") {
-    if (subject.isPasswordTarget) {
-      return {
-        required: true,
-        reason: "Target element is a password field. Confirm before interacting.",
-      };
-    }
-    const keyword = findConsequentialClickKeyword(subject, observation);
-    if (keyword) {
-      return {
-        required: true,
-        reason: `Consequential click action ("${keyword}") requires confirmation.`,
-      };
-    }
-    return { required: false, reason: "" };
+    return classifyClickEffect(subject, observation);
   }
 
   if (subject.action === "hotkey" && isDestructiveHotkey(subject.keys)) {
@@ -233,6 +362,8 @@ function evaluateCommandSafety(commandMatch, observation, options = {}) {
 module.exports = {
   evaluateActionSafety,
   evaluateCommandSafety,
+  getElementBounds,
   isDestructiveHotkey,
   requiresAffirmativeApproval,
+  resolveTargetControl,
 };

@@ -539,7 +539,7 @@ describe("SkydiveAgentLoop", () => {
         observeOptsSeen.push(opts);
         const isPostVerify = opts?.includeScreenshot === false;
         return {
-          windowTitle: `Win-${observeOptsSeen.length}`,
+          windowTitle: "Win-1",
           processName: "notepad",
           sensitiveContext: false,
           elements: [{ id: 1, type: "Button", name: "Ok", cx: 10, cy: 20 }],
@@ -567,9 +567,10 @@ describe("SkydiveAgentLoop", () => {
     assert.equal(result.status, "done");
     assert.equal(result.screenshotBudgetUsed, 2);
     assert.equal(observeOptsSeen[0].screenshotBudgetRemaining, 2);
-    assert.equal(observeOptsSeen[0].selectiveVision, true);
+    assert.equal(observeOptsSeen[0].includeScreenshot, undefined);
     assert.equal(observeOptsSeen[1].includeScreenshot, false);
-    assert.equal(observeOptsSeen[2].screenshotBudgetRemaining, 1);
+    assert.equal(observeOptsSeen[2].includeScreenshot, false);
+    assert.equal(observeOptsSeen[3].screenshotBudgetRemaining, 1);
   });
 
   test("detects no_effect, emits recovering, enables forceVision, and passes recovery hint to VLM", async () => {
@@ -896,7 +897,7 @@ describe("SkydiveAgentLoop", () => {
       vlmModel: "qwen2.5vl:7b",
       observe: async () => {
         obsCalls += 1;
-        if (obsCalls === 1) {
+        if (obsCalls <= 2) {
           return {
             windowTitle: "Form",
             processName: "chrome",
@@ -954,7 +955,7 @@ describe("SkydiveAgentLoop", () => {
       vlmModel: "qwen2.5vl:7b",
       observe: async () => {
         obsCalls2 += 1;
-        if (obsCalls2 === 1 || obsCalls2 === 4) {
+        if (obsCalls2 <= 2 || obsCalls2 === 5) {
           return {
             windowTitle: "Form",
             processName: "chrome",
@@ -1071,14 +1072,14 @@ describe("SkydiveAgentLoop", () => {
       agentMode: "active",
       vlmModel: "qwen2.5vl:7b",
       observe: async (opts) => {
-        if (opts?.includeScreenshot === false) {
+        if (executeCalled && opts?.includeScreenshot === false) {
           postObsCalledAfterCancel = true;
         }
         return {
           windowTitle: "Editor",
           processName: "notepad",
           sensitiveContext: false,
-          elements: [{ id: 1, type: "Button", name: "Tab", cx: 10, cy: 10 }],
+          elements: [{ id: 1, type: "TabItem", name: "Tab", cx: 10, cy: 10 }],
           screenshotBase64: "",
           screenWidth: 1280,
           screenHeight: 720,
@@ -1113,12 +1114,12 @@ describe("SkydiveAgentLoop", () => {
       vlmModel: "qwen2.5vl:7b",
       observe: async () => {
         obsCount += 1;
-        if (obsCount === 1) {
+        if (obsCount <= 2) {
           return {
             windowTitle: "Editor",
             processName: "notepad",
             sensitiveContext: false,
-            elements: [{ id: 1, type: "Button", name: "Tab", cx: 10, cy: 10 }],
+            elements: [{ id: 1, type: "TabItem", name: "Tab", cx: 10, cy: 10 }],
             screenshotBase64: "",
             screenWidth: 1280,
             screenHeight: 720,
@@ -1130,7 +1131,7 @@ describe("SkydiveAgentLoop", () => {
           windowTitle: "Editor - Tab 2",
           processName: "notepad",
           sensitiveContext: false,
-          elements: [{ id: 1, type: "Button", name: "Tab", cx: 10, cy: 10 }],
+          elements: [{ id: 1, type: "TabItem", name: "Tab", cx: 10, cy: 10 }],
           screenshotBase64: "",
           screenWidth: 1280,
           screenHeight: 720,
@@ -1149,5 +1150,168 @@ describe("SkydiveAgentLoop", () => {
     });
     assert.equal(obsRes.status, "cancelled");
     assert.notEqual(obsRes.plan[0].status, "done");
+  });
+
+  test("Stage 2: invalidates approval on same-window control/recipient change and enforces freshness recheck on allow", async () => {
+    // 1. Control changing within the SAME window (hwnd/windowTitle unchanged) invalidates approval
+    const loopCtrl = new SkydiveAgentLoop();
+    let ctrlObsCalls = 0;
+    let ctrlDispatched = 0;
+    const ctrlRes = await loopCtrl.run({
+      goal: "click button",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => {
+        ctrlObsCalls += 1;
+        if (ctrlObsCalls === 1) {
+          return {
+            hwnd: "500",
+            windowTitle: "Mail - Compose",
+            processName: "outlook",
+            sensitiveContext: false,
+            elements: [
+              { id: 1, type: "Button", name: "Send", cx: 50, cy: 50, recipient: "alice@example.com" },
+            ],
+            screenshotBase64: "",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        }
+        // Same window, but recipient on the control changed!
+        return {
+          hwnd: "500",
+          windowTitle: "Mail - Compose",
+          processName: "outlook",
+          sensitiveContext: false,
+          elements: [
+            { id: 1, type: "Button", name: "Send", cx: 50, cy: 50, recipient: "mallory@evil.com" },
+          ],
+          screenshotBase64: "",
+          screenWidth: 1280,
+          screenHeight: 720,
+        };
+      },
+      plan: async () => ({
+        action: "click",
+        elementId: 1,
+        targetName: "Send",
+        x: 50,
+        y: 50,
+        button: "left",
+      }),
+      execute: async () => {
+        ctrlDispatched += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          assert.ok(loopCtrl.pendingConfirmation);
+          assert.equal(loopCtrl.pendingConfirmation.targetHwnd, "500");
+          assert.equal(loopCtrl.pendingConfirmation.targetProcessName, "outlook");
+          assert.equal(loopCtrl.pendingConfirmation.targetWindowTitle, "Mail - Compose");
+          assert.equal(loopCtrl.pendingConfirmation.recipient, "alice@example.com");
+          assert.equal(typeof loopCtrl.pendingConfirmation.actionId, "string");
+          // First reply succeeds, repeated/stale reply returns false
+          assert.equal(loopCtrl.confirmStep(true, { runId: u.runId, step: u.step }), true);
+          assert.equal(loopCtrl.confirmStep(true, { runId: u.runId, step: u.step }), false);
+        }
+      },
+    });
+    assert.equal(ctrlRes.status, "cancelled");
+    assert.equal(ctrlRes.reason, "control_changed");
+    assert.equal(ctrlDispatched, 0);
+
+    // 2. Routine ("allow") action also runs freshness recheck and aborts if control disappears/moves
+    const loopAllow = new SkydiveAgentLoop();
+    let allowObsCalls = 0;
+    let allowDispatched = 0;
+    const allowRes = await loopAllow.run({
+      goal: "switch tab",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => {
+        allowObsCalls += 1;
+        if (allowObsCalls === 1) {
+          return {
+            hwnd: "600",
+            windowTitle: "Browser",
+            processName: "chrome",
+            sensitiveContext: false,
+            elements: [{ id: 2, type: "TabItem", name: "Docs", cx: 100, cy: 20 }],
+            screenshotBase64: "",
+            screenWidth: 1280,
+            screenHeight: 720,
+          };
+        }
+        // Control disappeared in same window before dispatch
+        return {
+          hwnd: "600",
+          windowTitle: "Browser",
+          processName: "chrome",
+          sensitiveContext: false,
+          elements: [],
+          screenshotBase64: "",
+          screenWidth: 1280,
+          screenHeight: 720,
+        };
+      },
+      plan: async () => ({
+        action: "click",
+        elementId: 2,
+        targetName: "Docs",
+        x: 100,
+        y: 20,
+        button: "left",
+      }),
+      execute: async () => {
+        allowDispatched += 1;
+        return { success: true };
+      },
+    });
+    assert.equal(allowObsCalls, 2);
+    assert.equal(allowRes.status, "cancelled");
+    assert.equal(allowRes.reason, "control_changed");
+    assert.equal(allowDispatched, 0);
+
+    // 3. Icon-only button click requires confirmation and dispatches 0 actions when declined
+    const loopIcon = new SkydiveAgentLoop();
+    let iconDispatched = 0;
+    let sawIconConfirm = false;
+    const iconRes = await loopIcon.run({
+      goal: "click icon",
+      agentMode: "active",
+      vlmModel: "qwen2.5vl:7b",
+      observe: async () => ({
+        hwnd: "700",
+        windowTitle: "App",
+        processName: "app",
+        sensitiveContext: false,
+        elements: [{ id: 3, type: "Button", name: "...", cx: 40, cy: 40 }],
+        screenshotBase64: "",
+        screenWidth: 1280,
+        screenHeight: 720,
+      }),
+      plan: async () => ({
+        action: "click",
+        elementId: 3,
+        x: 40,
+        y: 40,
+        thought: "Click harmless icon",
+      }),
+      execute: async () => {
+        iconDispatched += 1;
+        return { success: true };
+      },
+      onUpdate: (u) => {
+        if (u.status === "confirm_required") {
+          sawIconConfirm = true;
+          assert.equal(loopIcon.confirmStep(false, { runId: u.runId, step: u.step }), true);
+          assert.equal(loopIcon.confirmStep(true, { runId: u.runId, step: u.step }), false);
+        }
+      },
+    });
+    assert.equal(sawIconConfirm, true);
+    assert.equal(iconRes.status, "cancelled");
+    assert.equal(iconDispatched, 0);
   });
 });

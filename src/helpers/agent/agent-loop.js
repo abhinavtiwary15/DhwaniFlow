@@ -4,7 +4,12 @@ const { spawn } = require("node:child_process");
 const { app, screen } = require("electron");
 const { observeScreen, hwndEquals } = require("./screen-observer");
 const { planNextAction } = require("./vlm-client");
-const { evaluateActionSafety, evaluateCommandSafety } = require("./safety-policy");
+const {
+  evaluateActionSafety,
+  evaluateCommandSafety,
+  getElementBounds,
+  resolveTargetControl,
+} = require("./safety-policy");
 const { routeDecision, resolveInferenceTarget } = require("./smart-router");
 const {
   decomposeGoal,
@@ -82,7 +87,59 @@ function hasTargetWindowChanged(beforeObs, afterObs) {
   return false;
 }
 
-function revalidateBeforeDispatch(beforeObs, afterObs) {
+function buildControlKey(action, resolvedEl) {
+  if (resolvedEl) {
+    const idPart =
+      resolvedEl.id !== undefined && resolvedEl.id !== null ? String(resolvedEl.id) : "";
+    const rolePart = String(
+      resolvedEl.type || resolvedEl.controlType || resolvedEl.role || ""
+    )
+      .trim()
+      .toLowerCase();
+    const namePart = String(resolvedEl.name ?? resolvedEl.label ?? "").trim();
+    return `${idPart}:${rolePart}:${namePart}`;
+  }
+  if (action?.elementId !== undefined && action?.elementId !== null) {
+    return String(action.elementId);
+  }
+  if (typeof action?.targetName === "string" && action.targetName.trim()) {
+    return action.targetName.trim();
+  }
+  return "";
+}
+
+function buildApprovalBinding({ runId, step, action, observation }) {
+  const resolvedEl = resolveTargetControl(action, observation);
+  return {
+    runId,
+    step,
+    actionId: action?.actionId || crypto.randomUUID(),
+    targetHwnd: observation?.hwnd ?? null,
+    targetProcessName: observation?.processName || "",
+    targetWindowTitle: observation?.windowTitle || "",
+    controlKey: buildControlKey(action, resolvedEl),
+    recipient: action?.recipient || resolvedEl?.recipient || observation?.recipient || "",
+    text: action?.text || "",
+  };
+}
+
+function hasElementMoved(beforeEl, afterEl) {
+  if (
+    Number.isFinite(Number(beforeEl.cx)) &&
+    Number.isFinite(Number(afterEl.cx)) &&
+    (Number(beforeEl.cx) !== Number(afterEl.cx) || Number(beforeEl.cy) !== Number(afterEl.cy))
+  ) {
+    return true;
+  }
+  const b = getElementBounds(beforeEl);
+  const a = getElementBounds(afterEl);
+  if (b && a) {
+    return b.x !== a.x || b.y !== a.y || b.width !== a.width || b.height !== a.height;
+  }
+  return false;
+}
+
+function revalidateBeforeDispatch(beforeObs, afterObs, action = null, binding = null) {
   if (!afterObs || afterObs.sensitiveContext || afterObs.uiaUnavailable) {
     return {
       ok: false,
@@ -99,6 +156,66 @@ function revalidateBeforeDispatch(beforeObs, afterObs) {
       message: "Target window changed after confirmation; action aborted.",
     };
   }
+
+  const boundRecipient = binding?.recipient || action?.recipient || beforeObs?.recipient || "";
+  const currentRecipient = afterObs?.recipient || "";
+  if (boundRecipient && currentRecipient && boundRecipient !== currentRecipient) {
+    return {
+      ok: false,
+      status: "cancelled",
+      reason: "target_changed",
+      message: "Target recipient changed before dispatch; action aborted.",
+    };
+  }
+
+  if (action?.action === "click") {
+    const beforeEl = resolveTargetControl(action, beforeObs);
+    const hasBoundControl =
+      Boolean(beforeEl) ||
+      (action.elementId !== undefined && action.elementId !== null) ||
+      Boolean(binding?.controlKey);
+
+    if (hasBoundControl) {
+      const afterEl = resolveTargetControl(action, afterObs);
+      if (!afterEl) {
+        return {
+          ok: false,
+          status: "cancelled",
+          reason: "control_changed",
+          message: "Target control disappeared before dispatch; action aborted.",
+        };
+      }
+      if (beforeEl) {
+        const beforeName = String(beforeEl.name ?? beforeEl.label ?? "");
+        const afterName = String(afterEl.name ?? afterEl.label ?? "");
+        const beforeRole = String(
+          beforeEl.type || beforeEl.controlType || beforeEl.role || ""
+        ).toLowerCase();
+        const afterRole = String(
+          afterEl.type || afterEl.controlType || afterEl.role || ""
+        ).toLowerCase();
+        const beforeRecipient = String(beforeEl.recipient ?? binding?.recipient ?? "");
+        const afterRecipient = String(
+          afterEl.recipient ?? afterObs?.recipient ?? binding?.recipient ?? ""
+        );
+
+        if (
+          beforeName !== afterName ||
+          beforeRole !== afterRole ||
+          beforeRecipient !== afterRecipient ||
+          hasElementMoved(beforeEl, afterEl)
+        ) {
+          return {
+            ok: false,
+            status: "cancelled",
+            reason: "control_changed",
+            message: "Target control changed or moved before dispatch; action aborted.",
+          };
+        }
+      }
+    }
+  }
+
   return { ok: true };
 }
 
@@ -453,6 +570,12 @@ class SkydiveAgentLoop {
       if (token.step !== undefined && token.step !== this.pendingConfirmation.step) {
         return false;
       }
+      if (
+        token.actionId !== undefined &&
+        token.actionId !== this.pendingConfirmation.actionId
+      ) {
+        return false;
+      }
     }
     const pending = this.pendingConfirmation;
     this.pendingConfirmation = null;
@@ -460,7 +583,7 @@ class SkydiveAgentLoop {
     return true;
   }
 
-  _waitForConfirmation(runId, step, confirmTimeoutMs = DEFAULT_CONFIRM_TIMEOUT_MS) {
+  _waitForConfirmation(runId, step, confirmTimeoutMs = DEFAULT_CONFIRM_TIMEOUT_MS, binding = {}) {
     return new Promise((resolve) => {
       const timeoutMs =
         Number.isFinite(confirmTimeoutMs) && confirmTimeoutMs > 0
@@ -480,7 +603,18 @@ class SkydiveAgentLoop {
       timer = setTimeout(() => {
         finish(false);
       }, timeoutMs);
-      this.pendingConfirmation = { resolve: finish, runId, step };
+      this.pendingConfirmation = {
+        resolve: finish,
+        runId,
+        step,
+        actionId: binding.actionId || null,
+        targetHwnd: binding.targetHwnd ?? null,
+        targetProcessName: binding.targetProcessName || "",
+        targetWindowTitle: binding.targetWindowTitle || "",
+        controlKey: binding.controlKey || "",
+        recipient: binding.recipient || "",
+        text: binding.text || "",
+      };
     });
   }
 
@@ -770,12 +904,25 @@ class SkydiveAgentLoop {
           };
         }
 
+        const fastAction = mapFastMatchToAction(fastMatch);
+        const fastBinding = buildApprovalBinding({
+          runId,
+          step: fastStep,
+          action: fastAction,
+          observation: fastObservation,
+        });
+
         if (fastSafety.decision === "confirm") {
-          const fastAction = mapFastMatchToAction(fastMatch);
-          const confirmationPromise = this._waitForConfirmation(runId, fastStep, confirmTimeoutMs);
+          const confirmationPromise = this._waitForConfirmation(
+            runId,
+            fastStep,
+            confirmTimeoutMs,
+            fastBinding
+          );
           emit({
             status: "confirm_required",
             step: fastStep,
+            actionId: fastBinding.actionId,
             action: fastAction,
             message: fastSafety.reason,
           });
@@ -788,40 +935,50 @@ class SkydiveAgentLoop {
             emit({ status: "cancelled", step: fastStep, message: "Action declined or cancelled" });
             return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
           }
+        }
 
-          const recheckObservation = await callObserve({
+        let recheckObservation = null;
+        try {
+          recheckObservation = await callObserve({
             includeScreenshot: false,
             selectiveVision: true,
             forceVision: false,
             screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
           });
-          const recheck = revalidateBeforeDispatch(fastObservation, recheckObservation);
-          if (!recheck.ok) {
-            if (currentStep) {
-              taskPlan = failStep(taskPlan, currentStep.id, recheck.reason);
-            }
-            await persistSession(recheck.status, {
-              reason: recheck.reason,
-              error: recheck.message,
-              fastPath: true,
-            });
-            emit({
-              status: recheck.status,
-              step: fastStep,
-              reason: recheck.reason,
-              message: recheck.message,
-            });
-            return {
-              status: recheck.status,
-              runId,
-              executionMode: mode,
-              reason: recheck.reason,
-              steps: history.length,
-              plan: taskPlan,
-            };
-          }
-          fastObservation = recheckObservation;
+        } catch {
+          recheckObservation = null;
         }
+        const fastRecheck = revalidateBeforeDispatch(
+          fastObservation,
+          recheckObservation,
+          fastAction,
+          fastBinding
+        );
+        if (!fastRecheck.ok) {
+          if (currentStep) {
+            taskPlan = failStep(taskPlan, currentStep.id, fastRecheck.reason);
+          }
+          await persistSession(fastRecheck.status, {
+            reason: fastRecheck.reason,
+            error: fastRecheck.message,
+            fastPath: true,
+          });
+          emit({
+            status: fastRecheck.status,
+            step: fastStep,
+            reason: fastRecheck.reason,
+            message: fastRecheck.message,
+          });
+          return {
+            status: fastRecheck.status,
+            runId,
+            executionMode: mode,
+            reason: fastRecheck.reason,
+            steps: history.length,
+            plan: taskPlan,
+          };
+        }
+        fastObservation = recheckObservation;
 
         emit({ status: "fast_path", message: `Fast-path: ${fastMatch.commandId}` });
         const cmd = { commandId: fastMatch.commandId, params: fastMatch.params || {} };
@@ -1267,11 +1424,23 @@ class SkydiveAgentLoop {
         }
 
         let activeObservation = observation;
+        const actionBinding = buildApprovalBinding({
+          runId,
+          step,
+          action,
+          observation,
+        });
         if (safety.decision === "confirm") {
-          const confirmationPromise = this._waitForConfirmation(runId, step, confirmTimeoutMs);
+          const confirmationPromise = this._waitForConfirmation(
+            runId,
+            step,
+            confirmTimeoutMs,
+            actionBinding
+          );
           emit({
             status: "confirm_required",
             step,
+            actionId: actionBinding.actionId,
             action,
             message: safety.reason,
           });
@@ -1284,13 +1453,26 @@ class SkydiveAgentLoop {
             emit({ status: "cancelled", step, message: "Action declined or cancelled" });
             return { status: "cancelled", runId, executionMode: mode, steps: history.length, plan: taskPlan };
           }
-          const recheckObservation = await callObserve({
-            includeScreenshot: false,
-            selectiveVision: true,
-            forceVision: false,
-            screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
-          });
-          const recheck = revalidateBeforeDispatch(observation, recheckObservation);
+        }
+
+        if (safety.decision === "confirm" || MUTATING_ACTIONS.has(action.action)) {
+          let recheckObservation = null;
+          try {
+            recheckObservation = await callObserve({
+              includeScreenshot: false,
+              selectiveVision: true,
+              forceVision: false,
+              screenshotBudgetRemaining: Math.max(0, screenshotBudget - screenshotBudgetUsed),
+            });
+          } catch {
+            recheckObservation = null;
+          }
+          const recheck = revalidateBeforeDispatch(
+            observation,
+            recheckObservation,
+            action,
+            actionBinding
+          );
           if (!recheck.ok) {
             if (currentStep) {
               taskPlan = failStep(taskPlan, currentStep.id, recheck.reason);

@@ -116,7 +116,7 @@ class CommandHandler {
   confirmPending(approved, confirmId) {
     if (typeof approved !== "boolean") return false;
     const pending = this.pending;
-    if (!pending) return false;
+    if (!pending || !pending.awaitingConfirmation) return false;
     if (confirmId !== undefined && pending.confirmId !== confirmId) return false;
     if (!approved) {
       this._cancelPendingEntry(pending);
@@ -124,7 +124,11 @@ class CommandHandler {
     }
 
     const recheckObservation = this.getObservation();
-    if (recheckObservation?.sensitiveContext || recheckObservation?.uiaUnavailable) {
+    if (
+      !recheckObservation ||
+      recheckObservation.sensitiveContext ||
+      recheckObservation.uiaUnavailable
+    ) {
       this.pending = null;
       clearTimeout(pending.timer);
       pending.controller.abort();
@@ -146,7 +150,12 @@ class CommandHandler {
       return false;
     }
 
-    if (hasTargetWindowChanged(pending.observation, recheckObservation)) {
+    if (
+      hasTargetWindowChanged(pending.observation, recheckObservation) ||
+      (pending.binding?.recipient &&
+        recheckObservation.recipient &&
+        pending.binding.recipient !== recheckObservation.recipient)
+    ) {
       this._cancelPendingEntry(pending, {
         reason: "target_changed",
         error: "Target window changed after confirmation",
@@ -231,13 +240,83 @@ class CommandHandler {
         ? parsed
         : { blocked: true, reason: safety.reason, commandId: parsed.commandId };
     }
+    if (safety.decision === "tutor_highlight") {
+      this._remember({
+        text: raw,
+        commandId: parsed.commandId,
+        status: "tutor_highlight",
+        reason: safety.reason,
+      });
+      return {
+        tutorHighlight: true,
+        reason: safety.reason,
+        commandId: parsed.commandId,
+      };
+    }
     if (safety.decision === "allow") {
+      if (options.observation === undefined) {
+        const recheckObservation = this.getObservation();
+        if (
+          !recheckObservation ||
+          recheckObservation.sensitiveContext ||
+          recheckObservation.uiaUnavailable
+        ) {
+          const reason =
+            "Sensitive window detected or UIA unavailable during pre-dispatch revalidation.";
+          this._notifyOverlay({ state: "blocked", text: "blocked" });
+          this._dismissAfter(OVERLAY_DISMISS_MS);
+          this._remember({
+            text: raw,
+            commandId: parsed.commandId,
+            status: "blocked",
+            reason,
+          });
+          return { blocked: true, reason, commandId: parsed.commandId };
+        }
+        if (hasTargetWindowChanged(observation, recheckObservation)) {
+          this._notifyOverlay({ state: "cancelled", text: "target_changed" });
+          this._dismissAfter(800);
+          this._remember({
+            text: raw,
+            commandId: parsed.commandId,
+            status: "cancelled",
+            reason: "target_changed",
+          });
+          return {
+            success: false,
+            cancelled: true,
+            reason: "target_changed",
+            error: "Target window changed before dispatch",
+          };
+        }
+      }
       return this._executeCommand(parsed, raw);
     }
     const confirmId = randomUUID();
+    const binding = {
+      runId: options.runId || confirmId,
+      step: options.step ?? 1,
+      actionId: confirmId,
+      targetHwnd: observation?.hwnd ?? null,
+      targetProcessName: observation?.processName || "",
+      targetWindowTitle: observation?.windowTitle || "",
+      controlKey: parsed.commandId,
+      recipient: options.recipient || observation?.recipient || "",
+      text: raw,
+    };
     return new Promise((resolve) => {
       const controller = new AbortController(),
-        pending = { confirmId, parsed, raw, observation, resolve, controller, timer: null };
+        pending = {
+          confirmId,
+          awaitingConfirmation: true,
+          binding,
+          parsed,
+          raw,
+          observation,
+          resolve,
+          controller,
+          timer: null,
+        };
       this.pending = pending;
       pending.timer = setTimeout(() => {
         if (this.pending !== pending) return;
